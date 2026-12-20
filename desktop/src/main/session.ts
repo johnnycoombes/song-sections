@@ -668,7 +668,7 @@ export class DesktopSessionManager {
           try {
             await settledOrAborted(bg.run.settled, signal);
             throwIfAborted(signal);
-            const finalState: BackgroundState = bg.run.state;
+            const finalState = bg.run.state as BackgroundState;
             if (finalState === "done" && bg.run.result) return bg.run.result;
             if (finalState === "failed" && bg.run.error) throw bg.run.error;
           } finally {
