@@ -1,0 +1,54 @@
+{
+  "compilerOptions": {
+    "module": "nodenext",
+    "target": "esnext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "*": ["./node_modules/*"]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "build.ts",
+    "../src/analysis/**/*.ts",
+    "../src/audio/**/*.ts",
+    "../src/core/**/*.ts",
+    "../src/grouping/**/*.ts",
+    "../src/key/**/*.ts",
+    "../src/patterns/**/*.ts",
+    "../src/settings.ts",
+    "../src/structure/allin1/**/*.ts",
+    "../src/structure/demucs/**/*.ts",
+    "../src/structure/dsp/**/*.ts",
+    "../src/structure/ort/**/*.ts",
+    "../src/structure/weights/**/*.ts",
+    "../src/structure/audition.ts",
+    "../src/structure/contract.ts",
+    "../src/structure/engine.ts",
+    "../src/structure/models.ts",
+    "../src/structure/nativeFiles.ts",
+    "../src/structure/root.ts",
+    "../src/structure/runtime.ts",
+    "../src/structure/stems.ts",
+    "../src/structure/summary.ts",
+    "../src/dialog/protocol.ts",
+    "../src/dialog/send.ts",
+    "../src/dialog/keys.ts",
+    "../src/dialog/modeChoice.ts"
+  ],
+  "exclude": [
+    "../src/**/*.test.ts",
+    "../src/**/*.dom.test.ts",
+    "../src/**/*.chrome.test.ts",
+    "node_modules",
+    "dist",
+    "release"
+  ]
+}

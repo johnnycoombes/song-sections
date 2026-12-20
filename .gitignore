@@ -7,3 +7,8 @@ build/
 /native/
 /native.tmp/
 *.weights
+desktop/native/
+desktop/native.tmp/
+desktop/bin/
+desktop/release/
+

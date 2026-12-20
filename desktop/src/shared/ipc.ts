@@ -1,0 +1,121 @@
+import type { Section } from "../../../src/core/types.js";
+import type {
+  DialogMode,
+  DialogPayload,
+  DialogResult,
+  SendSource,
+  SendTarget,
+  SendUnit,
+  StructurePrefs,
+} from "../../../src/dialog/protocol.js";
+import type { StemName } from "../../../src/structure/contract.js";
+
+export type MarkerFormat = "csv" | "json" | "audacity" | "reaper" | "cue";
+
+export const ALL_MARKER_FORMATS: readonly MarkerFormat[] = ["csv", "json", "audacity", "reaper", "cue"];
+
+export interface RecentFile {
+  path: string;
+  name: string;
+  openedAt: number;
+}
+
+export interface ModelsStatus {
+  installed: boolean;
+  supported: boolean;
+  reason: string | null;
+  downloadBytes: number;
+  diskBytes: number;
+  storageDir: string;
+}
+
+export interface ProgressEvent {
+  title: string;
+  text: string;
+  percent: number;
+  cancellable: boolean;
+}
+
+export interface SessionPayload {
+  /** Unique ID per opened file + mode, used to remount the Svelte view cleanly. */
+  sessionKey: string;
+  filePath: string;
+  trackName: string;
+  payload: DialogPayload;
+  hasStems: boolean;
+  bpm: number | null;
+}
+
+/** Snapshot of the user's current edits passed to the Export modal or quick-export actions. */
+export interface StandaloneExportSnapshot {
+  mode: DialogMode;
+  sections: Section[];
+  /** When Slice by is a stem pattern lane, its slices; undefined when slicing by Sections. */
+  pieces?: Section[];
+  sliceBy?: "sections" | StemName;
+  /** Per-stem slices when Structure stems & pattern lanes are present. */
+  stems?: Record<StemName, Section[]>;
+  keyInNames: boolean;
+  prefs?: StructurePrefs;
+}
+
+export interface BatchExportOptions {
+  snapshot: StandaloneExportSnapshot;
+  exportMixSlices: boolean;
+  exportFullStems: boolean;
+  exportStemSlices: boolean;
+  markerFormats: MarkerFormat[];
+  keyInNames: boolean;
+}
+
+export interface QuickExportRequest {
+  target: SendTarget;
+  source: SendSource;
+  index: number;
+  sections: Section[];
+  unit?: SendUnit;
+  stems?: Record<StemName, Section[]>;
+  keyInNames: boolean;
+  prefs?: StructurePrefs;
+}
+
+export interface ExportResult {
+  cancelled?: boolean;
+  outputPath: string;
+  isDirectory: boolean;
+  fileCount: number;
+  summary: string;
+}
+
+export interface AppInitState {
+  version: string;
+  recentFiles: RecentFile[];
+  models: ModelsStatus;
+  initialFile: string | null;
+}
+
+/** Preload bridge exposed on window.songSections. */
+export interface DesktopApi {
+  getInitState(): Promise<AppInitState>;
+  openFileDialog(): Promise<string | null>;
+  openFile(filePath: string): Promise<SessionPayload | null>;
+  cancelOperation(): Promise<void>;
+  switchMode(mode: DialogMode, opts?: { download?: boolean; prefs?: StructurePrefs; keyInNames?: boolean }): Promise<SessionPayload | null>;
+  reanalyse(prefs?: StructurePrefs, keyInNames?: boolean): Promise<SessionPayload | null>;
+  downloadModels(): Promise<ModelsStatus>;
+  quickExport(req: QuickExportRequest): Promise<ExportResult>;
+  batchExport(opts: BatchExportOptions): Promise<ExportResult>;
+  exportMarkers(snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult>;
+  openPathInExplorer(targetPath: string): Promise<void>;
+  openCacheFolder(): Promise<void>;
+  clearCache(): Promise<{ clearedBytes: number }>;
+  getPathForFile(file: File): string;
+  onProgress(cb: (p: ProgressEvent | null) => void): () => void;
+  onError(cb: (message: string) => void): () => void;
+  onOpenFileRequest(cb: (filePath: string) => void): () => void;
+  onMenuAction(cb: (action: "open" | "export" | "export-markers") => void): () => void;
+  /** Invoked by main process if FFmpeg is unavailable and Web Audio fallback decoding is requested. */
+  onDecodeRequest(cb: (req: { uploadUrl: string; fileUrl: string }) => void): () => void;
+  notifyDecodeComplete(uploadId: string, error?: string): void;
+  handleDialogResult?: (r: DialogResult) => void;
+}

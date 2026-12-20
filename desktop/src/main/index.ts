@@ -1,0 +1,551 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type MenuItemConstructorOptions } from "electron";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { readdir, rm, stat } from "node:fs/promises";
+import { basename, extname, join, resolve } from "node:path";
+import { VERSION } from "../../../src/core/about.js";
+import { hostActivity } from "../../../src/core/pace.js";
+import { sectionKeys } from "../../../src/key/key.js";
+import type { DialogMode, StructurePrefs } from "../../../src/dialog/protocol.js";
+import {
+  defaultSingleSliceName,
+  exportAllFullStems,
+  exportBundle,
+  exportFullSource,
+  exportMarkerFiles,
+  exportSingleMarkerFile,
+  exportSingleSlice,
+  exportSourceSlices,
+} from "../export/audio.js";
+import { MARKER_FORMAT_META, type MarkerExportInput } from "../export/markers.js";
+import { safeFileName, sureKeyShort } from "../export/naming.js";
+import {
+  ALL_MARKER_FORMATS,
+  type AppInitState,
+  type BatchExportOptions,
+  type ExportResult,
+  type MarkerFormat,
+  type QuickExportRequest,
+  type StandaloneExportSnapshot,
+} from "../shared/ipc.js";
+import { SUPPORTED_AUDIO_EXTENSIONS, type FallbackWebAudioDecoder } from "./decoder.js";
+import { startDesktopMediaServer, type DesktopMediaServer } from "./mediaServer.js";
+import { loadRecentFiles, recordRecentFile } from "./recent.js";
+import { DesktopSessionManager } from "./session.js";
+
+const AUDIO_FILE_FILTERS: Electron.FileFilter[] = [
+  { name: "Audio Files", extensions: [...SUPPORTED_AUDIO_EXTENSIONS] },
+  { name: "Uncompressed Audio (WAV / AIFF)", extensions: ["wav", "aif", "aiff", "aifc"] },
+  { name: "Compressed / Lossless (MP3 / FLAC / OGG / M4A)", extensions: ["mp3", "flac", "ogg", "opus", "m4a", "aac", "wma", "webm", "mp4"] },
+  { name: "All Files", extensions: ["*"] },
+];
+
+function extractFileFromArgv(argv: string[]): string | null {
+  const args = app.isPackaged ? argv.slice(1) : argv.slice(2);
+  for (const arg of args) {
+    if (!arg || arg.startsWith("-")) continue;
+    const ext = extname(arg).replace(/^\./, "").toLowerCase();
+    if ((SUPPORTED_AUDIO_EXTENSIONS as readonly string[]).includes(ext) && existsSync(arg)) {
+      return resolve(arg);
+    }
+  }
+  return null;
+}
+
+async function dirSize(dir: string): Promise<number> {
+  let total = 0;
+  try {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) total += await dirSize(p);
+      else total += (await stat(p)).size;
+    }
+  } catch {
+    // ignore missing dirs
+  }
+  return total;
+}
+
+let mainWindow: BrowserWindow | null = null;
+let mediaServer: DesktopMediaServer | null = null;
+let session: DesktopSessionManager | null = null;
+let pendingInitialFile: string | null = extractFileFromArgv(process.argv);
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv) => {
+    const file = extractFileFromArgv(argv);
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+      if (file) mainWindow.webContents.send("file:open-request", file);
+    } else if (file) {
+      pendingInitialFile = file;
+    }
+  });
+}
+
+function getResourcesRoot(): string {
+  // Packaged: resources/ holds models/, native/, bin/, licenses/
+  // Dev: desktop/dist/main.cjs -> repo root is ../..
+  return app.isPackaged ? process.resourcesPath : resolve(__dirname, "..", "..");
+}
+
+function getRendererHtml(): string {
+  const htmlPath = join(__dirname, "renderer", "index.html");
+  return readFileSync(htmlPath, "utf8");
+}
+
+function createWebAudioFallbackDecoder(): FallbackWebAudioDecoder {
+  const pending = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
+  ipcMain.on("audio:decode-done", (_event, payload: { uploadId: string; error?: string }) => {
+    const p = pending.get(payload.uploadId);
+    if (!p) return;
+    pending.delete(payload.uploadId);
+    if (payload.error) p.reject(new Error(payload.error));
+    else p.resolve();
+  });
+
+  return (inputPath, outputPath, signal) =>
+    new Promise<void>((resolvePromise, rejectPromise) => {
+      if (!mainWindow || !mediaServer) {
+        return rejectPromise(new Error("Audio decoder window is not ready."));
+      }
+      const uploadId = randomUUID();
+      const urls = mediaServer.registerDecodeSlot(uploadId, inputPath, outputPath);
+      const cleanup = () => {
+        pending.delete(uploadId);
+        mediaServer?.clearDecodeSlot(uploadId);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        const err = new Error("Decoding cancelled");
+        err.name = "AbortError";
+        rejectPromise(err);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      pending.set(uploadId, {
+        resolve: () => {
+          cleanup();
+          resolvePromise();
+        },
+        reject: (err) => {
+          cleanup();
+          rejectPromise(err);
+        },
+      });
+      mainWindow.webContents.send("audio:decode-request", urls);
+    });
+}
+
+function buildAppMenu(storageDir: string): void {
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: "File",
+      submenu: [
+        {
+          label: "Open Audio File…",
+          accelerator: "CmdOrCtrl+O",
+          click: () => mainWindow?.webContents.send("menu:action", "open"),
+        },
+        { type: "separator" },
+        {
+          label: "Export Slices / Stems / Markers…",
+          accelerator: "CmdOrCtrl+E",
+          click: () => mainWindow?.webContents.send("menu:action", "export"),
+        },
+        {
+          label: "Export Markers…",
+          accelerator: "CmdOrCtrl+Shift+M",
+          click: () => mainWindow?.webContents.send("menu:action", "export-markers"),
+        },
+        { type: "separator" },
+        { role: "quit", label: "Exit" },
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }],
+    },
+    {
+      label: "View",
+      submenu: [
+        { role: "reload" },
+        { role: "toggleDevTools" },
+        { type: "separator" },
+        { role: "resetZoom" },
+        { role: "zoomIn" },
+        { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Tools",
+      submenu: [
+        {
+          label: "Open App Data & Cache Folder",
+          click: () => void shell.openPath(storageDir),
+        },
+      ],
+    },
+    {
+      label: "Help",
+      submenu: [
+        {
+          label: "Song Sections Website",
+          click: () => void shell.openExternal("https://www.surrealmachines.com/song-sections/"),
+        },
+        {
+          label: "GitHub Repository",
+          click: () => void shell.openExternal("https://github.com/SurrealMachines/song-sections"),
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+async function boot(): Promise<void> {
+  const storageDir = app.getPath("userData");
+  const tempDir = join(app.getPath("temp"), "song-sections-desktop");
+  const resourcesRoot = getResourcesRoot();
+  const activity = hostActivity();
+
+  mediaServer = await startDesktopMediaServer({
+    html: getRendererHtml(),
+    activity,
+    structureProgress: () => session?.getStructureProgress() ?? { state: "none", percent: 0 },
+    openUrl: async (url) => {
+      try {
+        await shell.openExternal(url);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+
+  const fallbackDecoder = createWebAudioFallbackDecoder();
+
+  session = new DesktopSessionManager({
+    storageDir,
+    tempDir,
+    resourcesRoot,
+    activity,
+    mediaServer,
+    fallbackDecoder,
+    onProgress: (p) => mainWindow?.webContents.send("op:progress", p),
+  });
+
+  buildAppMenu(storageDir);
+  registerIpc(storageDir);
+
+  mainWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 960,
+    minHeight: 620,
+    title: "Song Sections",
+    backgroundColor: "#242424",
+    autoHideMenuBar: false,
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+
+  // Prevent accidental navigation if a file is dropped outside drop zones.
+  mainWindow.webContents.on("will-navigate", (e, url) => {
+    if (!url.startsWith(mediaServer!.baseUrl)) e.preventDefault();
+  });
+
+  await mainWindow.loadURL(mediaServer.baseUrl);
+}
+
+function registerIpc(storageDir: string): void {
+  ipcMain.handle("app:init", async (): Promise<AppInitState> => {
+    const initial = pendingInitialFile;
+    pendingInitialFile = null;
+    return {
+      version: VERSION,
+      recentFiles: await loadRecentFiles(storageDir),
+      models: await session!.getModelsStatus(),
+      initialFile: initial,
+    };
+  });
+
+  ipcMain.handle("file:dialog", async (): Promise<string | null> => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Open Audio File",
+      properties: ["openFile"],
+      filters: AUDIO_FILE_FILTERS,
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle("file:open", async (_e, filePath: string) => {
+    const payload = await session!.openFile(filePath);
+    if (payload) {
+      await recordRecentFile(storageDir, filePath);
+      mainWindow?.setTitle(`${payload.trackName} — Song Sections`);
+    }
+    return payload;
+  });
+
+  ipcMain.handle("op:cancel", () => {
+    session?.cancelOperation();
+  });
+
+  ipcMain.handle(
+    "mode:switch",
+    async (_e, mode: DialogMode, opts?: { download?: boolean; prefs?: StructurePrefs; keyInNames?: boolean }) => {
+      return await session!.switchMode(mode, opts);
+    },
+  );
+
+  ipcMain.handle("mode:reanalyse", async (_e, prefs?: StructurePrefs, keyInNames?: boolean) => {
+    return await session!.reanalyse(prefs, keyInNames);
+  });
+
+  ipcMain.handle("models:download", async () => {
+    return await session!.downloadModels();
+  });
+
+  ipcMain.handle("export:quick", async (_e, req: QuickExportRequest): Promise<ExportResult> => {
+    const ctx = session?.getExportContext();
+    if (!ctx || !mainWindow) throw new Error("No audio file is currently open.");
+    await session!.savePreferences(ctx.mode, req.prefs, req.keyInNames);
+
+    // Single section / pattern slice -> Save WAV dialog
+    if (req.target === "audioSection" || req.target === "simpler") {
+      const sec = req.sections[req.index];
+      if (!sec) throw new Error("Selected section was not found.");
+      const key =
+        req.keyInNames && ctx.harmony && req.source !== "drums"
+          ? sureKeyShort(sectionKeys(ctx.harmony, [sec])[0])
+          : null;
+      const defaultName = defaultSingleSliceName(ctx.trackName, req.source, sec, key);
+      const picked = await dialog.showSaveDialog(mainWindow, {
+        title: `Export ${sec.label} as WAV`,
+        defaultPath: defaultName,
+        filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+      });
+      if (picked.canceled || !picked.filePath) return { cancelled: true, outputPath: "", isDirectory: false, fileCount: 0, summary: "" };
+      await exportSingleSlice(ctx, req.source, sec, req.index === req.sections.length - 1, picked.filePath);
+      return {
+        outputPath: picked.filePath,
+        isDirectory: false,
+        fileCount: 1,
+        summary: `Exported "${basename(picked.filePath)}"`,
+      };
+    }
+
+    // Full source WAV (full stem or full mix) -> Save WAV dialog
+    if (req.target === "audioWhole") {
+      const suffix = req.source === "mix" ? "mix" : req.source;
+      const picked = await dialog.showSaveDialog(mainWindow, {
+        title: `Export full ${suffix} as WAV`,
+        defaultPath: `${safeFileName(`${ctx.trackName} - ${suffix}`)}.wav`,
+        filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+      });
+      if (picked.canceled || !picked.filePath) return { cancelled: true, outputPath: "", isDirectory: false, fileCount: 0, summary: "" };
+      await exportFullSource(ctx, req.source, picked.filePath);
+      return {
+        outputPath: picked.filePath,
+        isDirectory: false,
+        fileCount: 1,
+        summary: `Exported full ${suffix} WAV`,
+      };
+    }
+
+    // All slices of a single source -> Folder dialog
+    if (req.target === "drumRack") {
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: `Choose folder for ${req.source} WAV slices`,
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) return { cancelled: true, outputPath: "", isDirectory: true, fileCount: 0, summary: "" };
+      const unitLabel = req.unit === "patterns" ? "patterns" : "sections";
+      const destDir = join(picked.filePaths[0], safeFileName(`${ctx.trackName} - ${req.source} ${unitLabel}`));
+      const written = await exportSourceSlices(ctx, req.source, req.sections, req.keyInNames, destDir);
+      return {
+        outputPath: destDir,
+        isDirectory: true,
+        fileCount: written.length,
+        summary: `Exported ${written.length} ${req.source} WAV ${written.length === 1 ? "slice" : "slices"}`,
+      };
+    }
+
+    // All stems + slices + markers bundle -> Folder dialog
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Choose folder for stems, slices, and markers",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { cancelled: true, outputPath: "", isDirectory: true, fileCount: 0, summary: "" };
+    const bundle = await exportBundle(
+      ctx,
+      {
+        sections: req.sections,
+        stems: req.stems,
+        exportMixSlices: false,
+        exportFullStems: true,
+        exportStemSlices: true,
+        markerFormats: ALL_MARKER_FORMATS,
+        keyInNames: req.keyInNames,
+      },
+      picked.filePaths[0],
+    );
+    return {
+      outputPath: bundle.outputDir,
+      isDirectory: true,
+      fileCount: bundle.files.length,
+      summary: `Exported ${bundle.files.length} stem, slice, and marker files`,
+    };
+  });
+
+  ipcMain.handle("export:batch", async (_e, opts: BatchExportOptions): Promise<ExportResult> => {
+    const ctx = session?.getExportContext();
+    if (!ctx || !mainWindow) throw new Error("No audio file is currently open.");
+    await session!.savePreferences(ctx.mode, opts.snapshot.prefs, opts.keyInNames);
+
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Choose export destination folder",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { cancelled: true, outputPath: "", isDirectory: true, fileCount: 0, summary: "" };
+    }
+
+    const bundle = await exportBundle(
+      ctx,
+      {
+        sections: opts.snapshot.sections,
+        pieces: opts.snapshot.pieces,
+        sliceBy: opts.snapshot.sliceBy,
+        stems: opts.snapshot.stems,
+        exportMixSlices: opts.exportMixSlices,
+        exportFullStems: opts.exportFullStems,
+        exportStemSlices: opts.exportStemSlices,
+        markerFormats: opts.markerFormats,
+        keyInNames: opts.keyInNames,
+      },
+      picked.filePaths[0],
+    );
+
+    return {
+      outputPath: bundle.outputDir,
+      isDirectory: true,
+      fileCount: bundle.files.length,
+      summary: `Exported ${bundle.files.length} ${bundle.files.length === 1 ? "file" : "files"}`,
+    };
+  });
+
+  ipcMain.handle(
+    "export:markers",
+    async (_e, snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult> => {
+      const ctx = session?.getExportContext();
+      if (!ctx || !mainWindow) throw new Error("No audio file is currently open.");
+
+      const markerInput: MarkerExportInput = {
+        trackName: ctx.trackName,
+        audioFileName: ctx.audioFileName,
+        durationSec: ctx.durationSec,
+        mode: ctx.mode,
+        sections: snapshot.sections,
+        bpm: ctx.bpm,
+        beats: ctx.beats,
+        downbeats: ctx.downbeats,
+        harmony: ctx.harmony,
+        keyInNames: snapshot.keyInNames,
+        stems: snapshot.stems,
+      };
+
+      if (format === "all") {
+        const picked = await dialog.showOpenDialog(mainWindow, {
+          title: "Choose folder for marker files",
+          properties: ["openDirectory", "createDirectory"],
+        });
+        if (picked.canceled || picked.filePaths.length === 0) {
+          return { cancelled: true, outputPath: "", isDirectory: true, fileCount: 0, summary: "" };
+        }
+        const written = await exportMarkerFiles(markerInput, ALL_MARKER_FORMATS, picked.filePaths[0]);
+        return {
+          outputPath: picked.filePaths[0],
+          isDirectory: true,
+          fileCount: written.length,
+          summary: `Exported ${written.length} marker files (CSV, JSON, Audacity, REAPER, CUE)`,
+        };
+      }
+
+      const meta = MARKER_FORMAT_META[format];
+      const picked = await dialog.showSaveDialog(mainWindow, {
+        title: `Export ${meta.label}`,
+        defaultPath: `${safeFileName(ctx.trackName)}${meta.suffix}`,
+        filters: [{ name: meta.filterName, extensions: [meta.extension] }],
+      });
+      if (picked.canceled || !picked.filePath) {
+        return { cancelled: true, outputPath: "", isDirectory: false, fileCount: 0, summary: "" };
+      }
+      await exportSingleMarkerFile(markerInput, format, picked.filePath);
+      return {
+        outputPath: picked.filePath,
+        isDirectory: false,
+        fileCount: 1,
+        summary: `Exported ${meta.label} to "${basename(picked.filePath)}"`,
+      };
+    },
+  );
+
+  ipcMain.handle("shell:open-path", async (_e, targetPath: string) => {
+    if (!targetPath) return;
+    if (existsSync(targetPath)) {
+      const s = await stat(targetPath).catch(() => null);
+      if (s?.isDirectory()) await shell.openPath(targetPath);
+      else shell.showItemInFolder(targetPath);
+    }
+  });
+
+  ipcMain.handle("app:open-cache", async () => {
+    await shell.openPath(storageDir);
+  });
+
+  ipcMain.handle("app:clear-cache", async () => {
+    const cacheDir = join(storageDir, "cache");
+    const stemsDir = join(storageDir, "stems");
+    const bytes = (await dirSize(cacheDir)) + (await dirSize(stemsDir));
+    await rm(cacheDir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(stemsDir, { recursive: true, force: true }).catch(() => undefined);
+    return { clearedBytes: bytes };
+  });
+
+  // Also expose quick full-stems export helper if needed in future
+  void exportAllFullStems;
+}
+
+app.whenReady().then(() => {
+  void boot().catch((err) => {
+    console.error("Failed to start Song Sections:", err);
+    dialog.showErrorBox("Song Sections — Startup Error", err instanceof Error ? err.message : String(err));
+    app.quit();
+  });
+});
+
+app.on("window-all-closed", () => {
+  app.quit();
+});
+
+app.on("before-quit", () => {
+  void session?.dispose().catch(() => undefined);
+  void mediaServer?.close().catch(() => undefined);
+});

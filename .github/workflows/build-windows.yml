@@ -1,0 +1,85 @@
+name: Build Standalone Windows App
+
+on:
+  push:
+    branches:
+      - standalone-windows-app
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install desktop dependencies
+        run: npm install
+
+      - name: Type-check desktop and shared core
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build and package Windows x64 Electron app
+        run: npm run dist:win
+
+      - name: Verify packaged Windows resources and ONNX Runtime loading
+        shell: pwsh
+        run: |
+          $unpacked = "release\win-unpacked"
+          $required = @(
+            "$unpacked\Song Sections.exe",
+            "$unpacked\resources\models\weightmap.json",
+            "$unpacked\resources\models\htdemucs_core.onnx",
+            "$unpacked\resources\models\allin1_harmonix_fold0.onnx",
+            "$unpacked\resources\native\node_modules\onnxruntime-node\bin\napi-v6\win32\x64\onnxruntime_binding.node",
+            "$unpacked\resources\native\node_modules\onnxruntime-node\bin\napi-v6\win32\x64\onnxruntime.dll",
+            "$unpacked\resources\bin\ffmpeg.exe"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) {
+              Write-Error "Missing required packaged file: $file"
+              exit 1
+            }
+            Write-Host "OK: $file ($((Get-Item $file).Length) bytes)"
+          }
+          node -e "const ort = require('./release/win-unpacked/resources/native/node_modules/onnxruntime-node'); console.log('ONNX Runtime loaded:', typeof ort.InferenceSession, typeof ort.Tensor);"
+          Get-ChildItem release\*.exe, release\*.zip | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows Installer (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Song-Sections-Windows-x64-Installer
+          path: desktop/release/Song-Sections-Setup-*-win-x64.exe
+          if-no-files-found: error
+
+      - name: Upload Windows Portable (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Song-Sections-Windows-x64-Portable
+          path: desktop/release/Song-Sections-Portable-*-win-x64.exe
+          if-no-files-found: error
+
+      - name: Upload Windows Archive (.zip)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Song-Sections-Windows-x64-Zip
+          path: desktop/release/*.zip
+          if-no-files-found: error

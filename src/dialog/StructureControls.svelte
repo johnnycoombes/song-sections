@@ -63,6 +63,8 @@
      * what the send menu's Send all stems to new tracks does.
      */
     onsendall?: (() => void) | null;
+    standalone?: boolean;
+    onexportmarkers?: (() => void) | null;
   }
 
   let {
@@ -100,11 +102,13 @@
     oncancel,
     onapply,
     onsendall = null,
+    standalone = false,
+    onexportmarkers = null,
   }: Props = $props();
 
   // Plan 6: Slice by. Locators place the section locators and cut nothing, so only Sections applies there.
   const sliceItems = $derived.by(() => {
-    const noCuts = view === "arrangement" && output === "locators";
+    const noCuts = !standalone && view === "arrangement" && output === "locators";
     const item = (value: SliceBy, label: string) => ({
       value,
       label,
@@ -112,11 +116,11 @@
     });
     return [item("sections", "Sections"), item("drums", "Drums"), item("bass", "Bass"), item("vocals", "Vocals"), item("other", "Other")];
   });
-  const colorItems = [
+  const colorItems = $derived([
     { value: "groups", label: "Vivid", disabled: false },
     { value: "soft", label: "Soft", disabled: false },
-    { value: "uniform", label: "Clip color", disabled: false },
-  ];
+    { value: "uniform", label: standalone ? "Single color" : "Clip color", disabled: false },
+  ]);
   // Feedback round 1: try allin1's downbeats and Live's bars side by side. An unwarped Session clip has no bars.
   const targetItems = $derived([
     { value: "downbeats", label: "Downbeats", disabled: !canSnapDownbeats },
@@ -195,7 +199,7 @@
     <Tabs items={colorItems} value={colorMode} onValueChange={(v) => oncolormode(v as StructureColorMode)} />
   </div>
 
-  {#if view === "arrangement"}
+  {#if !standalone && view === "arrangement"}
     <div class="group" inert={busy}>
       <span class="caption">Output</span>
       <Tabs items={outputItems} value={output} onValueChange={(v) => onoutput(v as ArrangementOutput)} />
@@ -205,8 +209,10 @@
   {#if canSnap}
     <div class="toggle-row snap" inert={busy}>
       <Toggle label="Snap" checked={snap} onCheckedChange={onsnap} />
-      <span class="caption">Snap to</span>
-      <Tabs items={targetItems} value={snapTarget} onValueChange={(v) => onsnaptarget(v as SnapTarget)} />
+      <span class="caption">{standalone && !canSnapBars ? "Snap to downbeats" : "Snap to"}</span>
+      {#if !standalone || canSnapBars}
+        <Tabs items={targetItems} value={snapTarget} onValueChange={(v) => onsnaptarget(v as SnapTarget)} />
+      {/if}
     </div>
   {/if}
 
@@ -223,11 +229,21 @@
   <span class="count" inert={busy}>{count} {count === 1 ? "section" : "sections"}{#if snapMerged > 0}{` (${snapMerged} merged by snap)`}{/if}</span>
 
   <div class="actions">
-    <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" onValueChange={oncancel} />
-    {#if onsendall}
-      <TextButton labels={{ off: SEND_TO_NEW_TRACKS, on: SEND_TO_NEW_TRACKS }} appearance="primary" disabled={busy} onValueChange={() => onsendall?.()} />
+    {#if standalone}
+      {#if onexportmarkers}
+        <TextButton labels={{ off: "Export Markers…", on: "Export Markers…" }} appearance="subtle" disabled={busy} onValueChange={() => onexportmarkers?.()} />
+      {/if}
+      {#if onsendall}
+        <TextButton labels={{ off: "Export All Stems…", on: "Export All Stems…" }} appearance="subtle" disabled={busy} onValueChange={() => onsendall?.()} />
+      {/if}
+      <TextButton labels={{ off: "Export…", on: "Export…" }} appearance="primary" disabled={busy} onValueChange={onapply} />
+    {:else}
+      <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" onValueChange={oncancel} />
+      {#if onsendall}
+        <TextButton labels={{ off: SEND_TO_NEW_TRACKS, on: SEND_TO_NEW_TRACKS }} appearance="primary" disabled={busy} onValueChange={() => onsendall?.()} />
+      {/if}
+      <TextButton labels={{ off: "Apply", on: "Apply" }} appearance="primary" disabled={busy} onValueChange={onapply} />
     {/if}
-    <TextButton labels={{ off: "Apply", on: "Apply" }} appearance="primary" disabled={busy} onValueChange={onapply} />
   </div>
 </div>
 

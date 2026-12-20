@@ -23,15 +23,17 @@
     busy?: boolean;
     oncancel: () => void;
     onapply: () => void;
+    standalone?: boolean;
+    onexportmarkers?: (() => void) | null;
   }
 
-  let { granularity, defaultGranularity, colorMode, output, view, count, snap, canSnap, snapMerged, onsnap, ongranularity, oncolormode, onoutput, busy = false, oncancel, onapply }: Props =
+  let { granularity, defaultGranularity, colorMode, output, view, count, snap, canSnap, snapMerged, onsnap, ongranularity, oncolormode, onoutput, busy = false, oncancel, onapply, standalone = false, onexportmarkers = null }: Props =
     $props();
 
-  const colorItems = [
+  const colorItems = $derived([
     { value: "gradient", label: "Gradient", disabled: false },
-    { value: "uniform", label: "Clip color", disabled: false },
-  ];
+    { value: "uniform", label: standalone ? "Single color" : "Clip color", disabled: false },
+  ]);
   const outputItems = [
     { value: "split", label: "Split clip", disabled: false },
     { value: "locators", label: "Locators", disabled: false },
@@ -57,7 +59,7 @@
     <Tabs items={colorItems} value={colorMode} onValueChange={(v) => oncolormode(v as ColorMode)} />
   </div>
 
-  {#if view === "arrangement"}
+  {#if !standalone && view === "arrangement"}
     <div class="group" inert={busy}>
       <span class="caption">Output</span>
       <Tabs items={outputItems} value={output} onValueChange={(v) => onoutput(v as ArrangementOutput)} />
@@ -74,8 +76,15 @@
   <span class="count" inert={busy}>{count} {count === 1 ? "section" : "sections"}{#if snapMerged > 0}{` (${snapMerged} merged by snap)`}{/if}</span>
 
   <div class="actions">
-    <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" onValueChange={oncancel} />
-    <TextButton labels={{ off: "Apply", on: "Apply" }} appearance="primary" disabled={busy} onValueChange={onapply} />
+    {#if standalone}
+      {#if onexportmarkers}
+        <TextButton labels={{ off: "Export Markers…", on: "Export Markers…" }} appearance="subtle" disabled={busy} onValueChange={() => onexportmarkers?.()} />
+      {/if}
+      <TextButton labels={{ off: "Export…", on: "Export…" }} appearance="primary" disabled={busy} onValueChange={onapply} />
+    {:else}
+      <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" onValueChange={oncancel} />
+      <TextButton labels={{ off: "Apply", on: "Apply" }} appearance="primary" disabled={busy} onValueChange={onapply} />
+    {/if}
   </div>
 </div>
 
