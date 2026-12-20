@@ -10,9 +10,26 @@ import type {
 } from "../../../src/dialog/protocol.js";
 import type { StemName } from "../../../src/structure/contract.js";
 
-export type MarkerFormat = "csv" | "json" | "audacity" | "reaper" | "cue";
+export type MarkerFormat = "csv" | "json" | "audacity" | "reaper" | "cue" | "rekordbox";
 
-export const ALL_MARKER_FORMATS: readonly MarkerFormat[] = ["csv", "json", "audacity", "reaper", "cue"];
+export const ALL_MARKER_FORMATS: readonly MarkerFormat[] = ["csv", "json", "audacity", "reaper", "cue", "rekordbox"];
+
+export type RekordboxPhraseMood = "mid" | "high";
+
+export interface RekordboxAnlzStatus {
+  found: boolean;
+  extPath: string | null;
+  datPath: string | null;
+  searchedDir: string;
+}
+
+export interface RekordboxPhraseExportResult {
+  extPath: string;
+  backupPath: string;
+  phraseCount: number;
+  usedRekordboxGrid: boolean;
+  summary: string;
+}
 
 export interface RecentFile {
   path: string;
@@ -130,6 +147,13 @@ export interface DesktopApi {
   quickExport(req: QuickExportRequest): Promise<ExportResult>;
   batchExport(opts: BatchExportOptions): Promise<ExportResult>;
   exportMarkers(snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult>;
+  findRekordboxAnlz(customRoot?: string | null): Promise<RekordboxAnlzStatus>;
+  chooseRekordboxAnlzRoot(): Promise<string | null>;
+  writeRekordboxPhrases(
+    snapshot: StandaloneExportSnapshot,
+    mood: RekordboxPhraseMood,
+    customRoot?: string | null,
+  ): Promise<RekordboxPhraseExportResult>;
   openPathInExplorer(targetPath: string): Promise<void>;
   openCacheFolder(): Promise<void>;
   clearCache(): Promise<{ clearedBytes: number; settings: SettingsState }>;

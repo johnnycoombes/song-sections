@@ -84,8 +84,8 @@ describe("audio and bundle exporter", () => {
       outParent,
     );
 
-    // 2 mix slices + 4 full stems + (4 stems * 2 slices) + 5 marker files = 19 files
-    expect(bundle.files).toHaveLength(19);
+    // 2 mix slices + 4 full stems + (4 stems * 2 slices) + 6 marker files = 20 files
+    expect(bundle.files).toHaveLength(20);
     expect(existsSync(join(bundle.outputDir, "slices", "mix", "01 - A - intro.wav"))).toBe(true);
     expect(existsSync(join(bundle.outputDir, "stems", "Test Track - drums.wav"))).toBe(true);
     expect(existsSync(join(bundle.outputDir, "slices", "bass", "02 - B - verse.wav"))).toBe(true);
@@ -93,5 +93,6 @@ describe("audio and bundle exporter", () => {
     expect(existsSync(join(bundle.outputDir, "markers", "Test Track.audacity.txt"))).toBe(true);
     expect(existsSync(join(bundle.outputDir, "markers", "Test Track.reaper.csv"))).toBe(true);
     expect(existsSync(join(bundle.outputDir, "markers", "Test Track.cue"))).toBe(true);
+    expect(existsSync(join(bundle.outputDir, "markers", "Test Track.rekordbox.xml"))).toBe(true);
   });
 });
