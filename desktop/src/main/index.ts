@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type MenuItemConstructorOptions } from "electron";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { readdir, rm, stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import { VERSION } from "../../../src/core/about.js";
 import { hostActivity } from "../../../src/core/pace.js";
@@ -26,8 +26,19 @@ import {
   type ExportResult,
   type MarkerFormat,
   type QuickExportRequest,
+  type SetCacheDirResult,
+  type SettingsState,
   type StandaloneExportSnapshot,
 } from "../shared/ipc.js";
+import {
+  clearStorageCache,
+  inspectStorageUsage,
+  loadDesktopConfig,
+  migrateStorageData,
+  normalizeDirPath,
+  resolveStorageDir,
+  saveDesktopConfig,
+} from "./config.js";
 import { SUPPORTED_AUDIO_EXTENSIONS, type FallbackWebAudioDecoder } from "./decoder.js";
 import { startDesktopMediaServer, type DesktopMediaServer } from "./mediaServer.js";
 import { loadRecentFiles, recordRecentFile } from "./recent.js";
@@ -50,20 +61,6 @@ function extractFileFromArgv(argv: string[]): string | null {
     }
   }
   return null;
-}
-
-async function dirSize(dir: string): Promise<number> {
-  let total = 0;
-  try {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const p = join(dir, entry.name);
-      if (entry.isDirectory()) total += await dirSize(p);
-      else total += (await stat(p)).size;
-    }
-  } catch {
-    // ignore missing dirs
-  }
-  return total;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -141,7 +138,7 @@ function createWebAudioFallbackDecoder(): FallbackWebAudioDecoder {
     });
 }
 
-function buildAppMenu(storageDir: string): void {
+function buildAppMenu(getCacheDir: () => string): void {
   const template: MenuItemConstructorOptions[] = [
     {
       label: "File",
@@ -161,6 +158,12 @@ function buildAppMenu(storageDir: string): void {
           label: "Export Markers…",
           accelerator: "CmdOrCtrl+Shift+M",
           click: () => mainWindow?.webContents.send("menu:action", "export-markers"),
+        },
+        { type: "separator" },
+        {
+          label: "Settings…",
+          accelerator: "CmdOrCtrl+,",
+          click: () => mainWindow?.webContents.send("menu:action", "settings"),
         },
         { type: "separator" },
         { role: "quit", label: "Exit" },
@@ -187,8 +190,15 @@ function buildAppMenu(storageDir: string): void {
       label: "Tools",
       submenu: [
         {
-          label: "Open App Data & Cache Folder",
-          click: () => void shell.openPath(storageDir),
+          label: "Settings (Cache Folder)…",
+          click: () => mainWindow?.webContents.send("menu:action", "settings"),
+        },
+        {
+          label: "Open Cache Folder",
+          click: () => {
+            const dir = getCacheDir();
+            void mkdir(dir, { recursive: true }).then(() => shell.openPath(dir));
+          },
         },
       ],
     },
@@ -210,7 +220,14 @@ function buildAppMenu(storageDir: string): void {
 }
 
 async function boot(): Promise<void> {
-  const storageDir = app.getPath("userData");
+  const userDataDir = app.getPath("userData");
+  const config = await loadDesktopConfig(userDataDir);
+  let currentStorageDir = resolveStorageDir(userDataDir, config);
+  await mkdir(currentStorageDir, { recursive: true }).catch(() => {
+    // If a previously configured drive/folder is unavailable, fall back to default userData.
+    currentStorageDir = userDataDir;
+  });
+
   const tempDir = join(app.getPath("temp"), "song-sections-desktop");
   const resourcesRoot = getResourcesRoot();
   const activity = hostActivity();
@@ -232,7 +249,7 @@ async function boot(): Promise<void> {
   const fallbackDecoder = createWebAudioFallbackDecoder();
 
   session = new DesktopSessionManager({
-    storageDir,
+    storageDir: currentStorageDir,
     tempDir,
     resourcesRoot,
     activity,
@@ -241,8 +258,13 @@ async function boot(): Promise<void> {
     onProgress: (p) => mainWindow?.webContents.send("op:progress", p),
   });
 
-  buildAppMenu(storageDir);
-  registerIpc(storageDir);
+  const getCacheDir = () => currentStorageDir;
+  const setCacheDir = (dir: string) => {
+    currentStorageDir = dir;
+  };
+
+  buildAppMenu(getCacheDir);
+  registerIpc(userDataDir, getCacheDir, setCacheDir);
 
   mainWindow = new BrowserWindow({
     width: 1240,
@@ -272,17 +294,71 @@ async function boot(): Promise<void> {
   await mainWindow.loadURL(mediaServer.baseUrl);
 }
 
-function registerIpc(storageDir: string): void {
+async function readSettingsState(userDataDir: string, cacheDir: string): Promise<SettingsState> {
+  const defaultCacheDir = resolve(userDataDir);
+  const resolved = resolve(cacheDir);
+  return {
+    cacheDir: resolved,
+    defaultCacheDir,
+    isCustom: normalizeDirPath(resolved) !== normalizeDirPath(defaultCacheDir),
+    usage: await inspectStorageUsage(resolved),
+  };
+}
+
+function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir: (dir: string) => void): void {
   ipcMain.handle("app:init", async (): Promise<AppInitState> => {
     const initial = pendingInitialFile;
     pendingInitialFile = null;
     return {
       version: VERSION,
-      recentFiles: await loadRecentFiles(storageDir),
+      recentFiles: await loadRecentFiles(userDataDir),
       models: await session!.getModelsStatus(),
+      settings: await readSettingsState(userDataDir, getCacheDir()),
       initialFile: initial,
     };
   });
+
+  ipcMain.handle("settings:get", async (): Promise<SettingsState> => {
+    return await readSettingsState(userDataDir, getCacheDir());
+  });
+
+  ipcMain.handle("settings:choose-cache-folder", async (): Promise<string | null> => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Choose Cache Folder",
+      defaultPath: getCacheDir(),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle(
+    "settings:set-cache-folder",
+    async (_e, folderPath: string | null, moveExisting: boolean): Promise<SetCacheDirResult> => {
+      const oldDir = getCacheDir();
+      const targetDir = folderPath && folderPath.trim().length > 0 ? resolve(folderPath.trim()) : resolve(userDataDir);
+      const isCustom = normalizeDirPath(targetDir) !== normalizeDirPath(userDataDir);
+
+      await session!.prepareForCacheChange();
+      await mkdir(targetDir, { recursive: true });
+
+      let movedDirs: string[] = [];
+      if (moveExisting && normalizeDirPath(oldDir) !== normalizeDirPath(targetDir)) {
+        const res = await migrateStorageData(oldDir, targetDir);
+        movedDirs = res.movedDirs;
+      }
+
+      await saveDesktopConfig(userDataDir, { cacheDir: isCustom ? targetDir : null });
+      setCacheDir(targetDir);
+      await session!.setStorageDir(targetDir);
+
+      return {
+        settings: await readSettingsState(userDataDir, targetDir),
+        models: await session!.getModelsStatus(),
+        movedDirs,
+      };
+    },
+  );
 
   ipcMain.handle("file:dialog", async (): Promise<string | null> => {
     if (!mainWindow) return null;
@@ -297,7 +373,7 @@ function registerIpc(storageDir: string): void {
   ipcMain.handle("file:open", async (_e, filePath: string) => {
     const payload = await session!.openFile(filePath);
     if (payload) {
-      await recordRecentFile(storageDir, filePath);
+      await recordRecentFile(userDataDir, filePath);
       mainWindow?.setTitle(`${payload.trackName} — Song Sections`);
     }
     return payload;
@@ -517,16 +593,20 @@ function registerIpc(storageDir: string): void {
   });
 
   ipcMain.handle("app:open-cache", async () => {
-    await shell.openPath(storageDir);
+    const dir = getCacheDir();
+    await mkdir(dir, { recursive: true });
+    await shell.openPath(dir);
   });
 
   ipcMain.handle("app:clear-cache", async () => {
-    const cacheDir = join(storageDir, "cache");
-    const stemsDir = join(storageDir, "stems");
-    const bytes = (await dirSize(cacheDir)) + (await dirSize(stemsDir));
-    await rm(cacheDir, { recursive: true, force: true }).catch(() => undefined);
-    await rm(stemsDir, { recursive: true, force: true }).catch(() => undefined);
-    return { clearedBytes: bytes };
+    const dir = getCacheDir();
+    await session!.prepareForCacheChange();
+    const clearedBytes = await clearStorageCache(dir);
+    await session!.setStorageDir(dir);
+    return {
+      clearedBytes,
+      settings: await readSettingsState(userDataDir, dir),
+    };
   });
 
   // Also expose quick full-stems export helper if needed in future

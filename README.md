@@ -60,9 +60,17 @@ You can also **right-click** any section band or stem pattern cell for one-click
 - **Export full `<source>` as WAV…**
 - **Export all stems & markers…**
 
+## Settings & Cache Folder
+
+Click **Settings…** in the top bar (or **File → Settings…** / `Ctrl+,`) to:
+
+- **Choose a custom Cache & Models Folder** (for example, on a secondary drive) for cached analyses, kept audition stems (up to 1.5 GB), and downloaded Structure AI models (~190 MB).
+- Optionally **move existing cached data and AI models** automatically when switching folders, or reset back to the default `%APPDATA%\Song Sections\` location.
+- View live disk usage broken down by Analysis Cache, Kept Stems, and AI Models, open the active folder in Windows Explorer, or clear cached analyses and stems without removing downloaded AI models.
+
 ## Structure Models
 
-Nothing is downloaded until you agree. Clicking **Structure** (or **Download AI Models** on the welcome screen / top bar) downloads the authors' original open-source checkpoints from Hugging Face at pinned revisions (~95 MB total), verifies every file's size and SHA-256 (resuming interrupted downloads), builds the ONNX model store (~190 MB on disk) in `%APPDATA%\Song Sections\models\allin1-htdemucs-hf-v1\`, and deletes the temporary downloads:
+Nothing is downloaded until you agree. Clicking **Structure** (or **Download AI Models** on the welcome screen / top bar) downloads the authors' original open-source checkpoints from Hugging Face at pinned revisions (~95 MB total), verifies every file's size and SHA-256 (resuming interrupted downloads), builds the ONNX model store (~190 MB on disk) in `<Cache Folder>\models\allin1-htdemucs-hf-v1\` (default `%APPDATA%\Song Sections\`), and deletes the temporary downloads:
 
 - **allin1** by Taejun Kim (MIT): the 8 `harmonix-fold*.pth` checkpoints of `taejunkim/allinone`
 - **HT Demucs** by Meta (Alexandre Défossez): `955717e8.safetensors` of `adefossez/HTDemucs`

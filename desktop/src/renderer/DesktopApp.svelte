@@ -16,15 +16,20 @@
     ProgressEvent,
     RecentFile,
     SessionPayload,
+    SettingsState,
     StandaloneExportSnapshot,
   } from "../shared/ipc.js";
   import ExportModal from "./ExportModal.svelte";
+  import SettingsModal from "./SettingsModal.svelte";
 
   const api: DesktopApi = (window as unknown as { songSections: DesktopApi }).songSections;
 
   let version = $state("1.0.7");
   let recentFiles = $state<RecentFile[]>([]);
   let models = $state<ModelsStatus | null>(null);
+  let settings = $state<SettingsState | null>(null);
+  let settingsOpen = $state(false);
+  let settingsBusy = $state(false);
   let session = $state<SessionPayload | null>(null);
   let progress = $state<ProgressEvent | null>(null);
   let dragging = $state(false);
@@ -57,7 +62,67 @@
     version = init.version;
     recentFiles = init.recentFiles;
     models = init.models;
+    settings = init.settings;
     return init;
+  }
+
+  async function openSettings() {
+    exportModal = null;
+    try {
+      settings = await api.getSettings();
+      settingsOpen = true;
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function chooseCacheFolder(moveExisting: boolean) {
+    if (settingsBusy) return;
+    try {
+      const picked = await api.chooseCacheFolderDialog();
+      if (!picked) return;
+      settingsBusy = true;
+      const res = await api.setCacheFolder(picked, moveExisting);
+      settings = res.settings;
+      models = res.models;
+      const movedNote = res.movedDirs.length > 0 ? ` (moved ${res.movedDirs.join(", ")})` : "";
+      showToast("ok", `Cache folder updated${movedNote}`, res.settings.cacheDir);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      settingsBusy = false;
+    }
+  }
+
+  async function resetCacheFolder(moveExisting: boolean) {
+    if (settingsBusy) return;
+    settingsBusy = true;
+    try {
+      const res = await api.setCacheFolder(null, moveExisting);
+      settings = res.settings;
+      models = res.models;
+      const movedNote = res.movedDirs.length > 0 ? ` (moved ${res.movedDirs.join(", ")})` : "";
+      showToast("ok", `Cache folder reset to default${movedNote}`, res.settings.cacheDir);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      settingsBusy = false;
+    }
+  }
+
+  async function clearCacheNow() {
+    if (settingsBusy) return;
+    settingsBusy = true;
+    try {
+      const res = await api.clearCache();
+      settings = res.settings;
+      const mb = (res.clearedBytes / (1024 * 1024)).toFixed(1);
+      showToast("ok", `Cleared ${mb} MB of cached analyses and stems.`);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      settingsBusy = false;
+    }
   }
 
   async function openPath(filePath: string) {
@@ -223,6 +288,7 @@
         if (action === "open") void openDialog();
         else if (action === "export") openExportDialog(false);
         else if (action === "export-markers") openExportDialog(true);
+        else if (action === "settings") void openSettings();
       }),
     );
 
@@ -273,6 +339,9 @@
       {:else if models?.installed}
         <span class="meta-pill ok" title="HT Demucs + allin1 Structure models installed">AI Models Ready</span>
       {/if}
+      <button type="button" class="settings-btn" onclick={() => void openSettings()} title={settings ? `Cache folder: ${settings.cacheDir}` : "Settings (Ctrl+,)"}>
+        Settings…
+      </button>
     </div>
   </div>
 
@@ -371,6 +440,18 @@
       onclose={() => (exportModal = null)}
       onbatch={handleBatchExport}
       onsinglemarker={handleSingleMarkerExport}
+    />
+  {/if}
+
+  {#if settingsOpen && settings}
+    <SettingsModal
+      {settings}
+      busy={settingsBusy}
+      onclose={() => (settingsOpen = false)}
+      onchoosefolder={(move) => void chooseCacheFolder(move)}
+      onresetfolder={(move) => void resetCacheFolder(move)}
+      onopenfolder={() => void api.openCacheFolder()}
+      onclearcache={() => void clearCacheNow()}
     />
   {/if}
 
@@ -479,19 +560,27 @@
   .meta-pill.ok {
     color: var(--live-fg);
   }
-  .model-btn {
+  .model-btn,
+  .settings-btn {
     padding: 3px 9px;
     font: inherit;
     font-size: 11px;
     background: var(--live-control);
     color: var(--live-fg);
-    border: 1px solid var(--live-on);
+    border: 1px solid var(--live-frame);
     border-radius: 2px;
     cursor: pointer;
+    white-space: nowrap;
+  }
+  .model-btn {
+    border-color: var(--live-on);
   }
   .model-btn:hover {
     background: var(--live-on);
     color: var(--live-on-fg);
+  }
+  .settings-btn:hover {
+    border-color: var(--live-on);
   }
 
   .workspace {
