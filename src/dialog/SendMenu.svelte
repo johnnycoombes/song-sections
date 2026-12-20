@@ -38,16 +38,18 @@
      */
     swatches?: { shades: number[]; others: number[]; current: number; picked: boolean; note: string } | null;
     oncolor?: (color: number | null) => void;
+    /** Standalone desktop mode: shows Export WAV/stems wording instead of Live Send wording. */
+    standalone?: boolean;
   }
 
-  let { at, label, blocked = null, stems = false, onchoose, onclose, keyInNames = null, onkeyinnames, onrename = null, swatches = null, oncolor }: Props = $props();
+  let { at, label, blocked = null, stems = false, onchoose, onclose, keyInNames = null, onkeyinnames, onrename = null, swatches = null, oncolor, standalone = false }: Props = $props();
 
   const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
   /** The letter or pattern number the shades are of, as the label starts with it. */
   const letter = $derived(/^([A-Z]+|\d+)/.exec(label)?.[0] ?? "");
 
   const EDGE = 8;
-  const items = $derived(sendItems(at.source, at.unit, { rest: at.rest, stems }));
+  const items = $derived(sendItems(at.source, at.unit, { rest: at.rest, stems, standalone }));
   let root = $state<HTMLDivElement>();
   let w = $state(0);
   let h = $state(0);

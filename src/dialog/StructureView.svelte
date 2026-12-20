@@ -23,7 +23,31 @@
   import { correctedGrid, nudgeGridFor, structureLengthGrid, structureSnapGrid } from "./gridChoice.js";
   import { fitView } from "./zoom.js";
 
-  let { payload }: { payload: StructurePayload } = $props();
+  import type { SliceBy, StructurePrefs } from "./protocol.js";
+
+  export interface StructureExportSnapshot {
+    mode: "structure";
+    sections: Section[];
+    pieces?: Section[];
+    sliceBy: SliceBy;
+    stems?: Record<StemName, Section[]>;
+    keyInNames: boolean;
+    prefs: StructurePrefs;
+  }
+
+  let {
+    payload,
+    standalone = false,
+    onaction,
+    onexport,
+    onexportmarkers,
+  }: {
+    payload: StructurePayload;
+    standalone?: boolean;
+    onaction?: (result: DialogResult) => void | Promise<void>;
+    onexport?: (snapshot: StructureExportSnapshot) => void;
+    onexportmarkers?: (snapshot: StructureExportSnapshot) => void;
+  } = $props();
 
   // svelte-ignore state_referenced_locally
   const dialog = createStructureState(payload);
@@ -246,6 +270,21 @@
     stemPlayer.dispose();
   });
 
+  export function getExportSnapshot(): StructureExportSnapshot {
+    timeline?.commitRename();
+    patternPopover?.commit();
+    const res = dialog.result();
+    return {
+      mode: "structure",
+      sections: dialog.sections(),
+      pieces: res.action === "apply" ? res.pieces : undefined,
+      sliceBy: dialog.sliceBy,
+      stems: stemUrls ? stemSlices() : undefined,
+      keyInNames: hasKeys ? keyInNames : false,
+      prefs: dialog.prefs(),
+    };
+  }
+
   /** Apply, a switch or Re-analyze: asks the host first, then sends the result `make` builds (bridge.ts deliver). */
   async function close(make: () => DialogResult) {
     if (frozen) return; // a second click while the host is being asked
@@ -254,8 +293,13 @@
     lost = false;
     checking = true;
     try {
-      if (await deliver(() => withKeyInNames(make(), hasKeys ? keyInNames : undefined))) sent = true;
-      else lost = true;
+      if (standalone && onaction) {
+        await onaction(withKeyInNames(make(), hasKeys ? keyInNames : undefined));
+      } else if (await deliver(() => withKeyInNames(make(), hasKeys ? keyInNames : undefined))) {
+        sent = true;
+      } else {
+        lost = true;
+      }
     } finally {
       checking = false;
     }
@@ -273,6 +317,11 @@
     if (frozen) return;
     timeline?.commitRename();
     patternPopover?.commit();
+    if (standalone && onexport) {
+      stopAll();
+      onexport(getExportSnapshot());
+      return;
+    }
     void close(() => dialog.result());
   }
 
@@ -399,12 +448,12 @@
 
 <svelte:window onpointerdown={onwindowpointerdown} />
 
-<main>
+<main class:standalone>
   <header class:frozen inert={frozen}>
     <h1>{payload.clipName}</h1>
     {#if keyLine}<span class="key" title={keyLine.title}>{keyLine.text}</span>{/if}
     <ModePicker mode="structure" modes={payload.modes} onswitch={(m: DialogMode) => close(() => ({ action: "switch", mode: m, prefs: dialog.prefs() }))} />
-    <span class="hint">Letters group similar sections; the word is a guess. Drag a handle to move, or click it and use ← → (⇧ for a bar). Double-click the waveform to add, double-click a handle or press Delete to remove, double-click a band to rename. Hold {BYPASS_KEY} while dragging or adding to skip snapping; pinch or {BYPASS_KEY}-scroll to zoom. Right-click to send a band or lane, or rename a pattern. Double-click a slider to reset it.</span>
+    <span class="hint">Letters group similar sections; the word is a guess. Drag a handle to move, or click it and use ← → (⇧ for a bar). Double-click the waveform to add, double-click a handle or press Delete to remove, double-click a band to rename. Hold {BYPASS_KEY} while dragging or adding to skip snapping; pinch or {BYPASS_KEY}-scroll to zoom. Right-click to {standalone ? "export" : "send"} a band or lane, or rename a pattern. Double-click a slider to reset it.</span>
     <About />
   </header>
 
@@ -478,6 +527,7 @@
       onrename={menuCell ? renameFromMenu : menu.source === "mix" ? renameBandFromMenu : null}
       swatches={menuSwatches}
       oncolor={colorFromMenu}
+      {standalone}
     />
   {/if}
 
@@ -501,7 +551,7 @@
     </div>
   {/if}
 
-  {#if checking}
+  {#if checking && !standalone}
     <p class="note" role="status">{CHECKING_CONNECTION}</p>
   {/if}
 
@@ -557,6 +607,8 @@
       oncancel={cancel}
       onapply={apply}
       onsendall={stemUrls === null ? null : sendAll}
+      {standalone}
+      onexportmarkers={standalone && onexportmarkers ? () => (stopAll(), onexportmarkers(getExportSnapshot())) : null}
     />
   </div>
 </main>
@@ -569,6 +621,9 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  main.standalone {
+    height: 100%;
   }
   header {
     display: flex;

@@ -6,6 +6,7 @@
   import Timeline from "./Timeline.svelte";
   import { CHECKING_CONNECTION, closeWith, deliver, LOST_CONNECTION } from "./bridge.js";
   import { BYPASS_KEY } from "./modifier.js";
+  import type { Section } from "../core/types.js";
   import type { CuePayload, DialogMode, DialogResult, SendTarget } from "./protocol.js";
   import { createDialogState } from "./state.js";
   import { sendResult, withKeyInNames, type SendMenuAt } from "./send.js";
@@ -15,7 +16,25 @@
   import { cueLengthGrid, nudgeGridFor } from "./gridChoice.js";
   import { fitView } from "./zoom.js";
 
-  let { payload }: { payload: CuePayload } = $props();
+  export interface CueExportSnapshot {
+    mode: "cue";
+    sections: Section[];
+    keyInNames: boolean;
+  }
+
+  let {
+    payload,
+    standalone = false,
+    onaction,
+    onexport,
+    onexportmarkers,
+  }: {
+    payload: CuePayload;
+    standalone?: boolean;
+    onaction?: (result: DialogResult) => void | Promise<void>;
+    onexport?: (snapshot: CueExportSnapshot) => void;
+    onexportmarkers?: (snapshot: CueExportSnapshot) => void;
+  } = $props();
 
   // svelte-ignore state_referenced_locally
   const dialog = createDialogState(payload);
@@ -74,6 +93,15 @@
   let sent = $state(false);
   const frozen = $derived(checking || sent);
 
+  export function getExportSnapshot(): CueExportSnapshot {
+    timeline?.commitRename();
+    return {
+      mode: "cue",
+      sections: dialog.sections(),
+      keyInNames: hasKeys ? keyInNames : false,
+    };
+  }
+
   /** Apply or a switch: asks the host first, then sends the result `make` builds (bridge.ts deliver). */
   async function close(make: () => DialogResult) {
     if (frozen) return; // a second click while the host is being asked
@@ -81,8 +109,13 @@
     lost = false;
     checking = true;
     try {
-      if (await deliver(() => withKeyInNames(make(), hasKeys ? keyInNames : undefined))) sent = true;
-      else lost = true;
+      if (standalone && onaction) {
+        await onaction(withKeyInNames(make(), hasKeys ? keyInNames : undefined));
+      } else if (await deliver(() => withKeyInNames(make(), hasKeys ? keyInNames : undefined))) {
+        sent = true;
+      } else {
+        lost = true;
+      }
     } finally {
       checking = false;
     }
@@ -99,6 +132,11 @@
   function apply() {
     if (frozen) return;
     timeline?.commitRename();
+    if (standalone && onexport) {
+      timeline?.stop();
+      onexport(getExportSnapshot());
+      return;
+    }
     void close(() => dialog.result());
   }
 
@@ -124,12 +162,12 @@
   }
 </script>
 
-<main>
+<main class:standalone>
   <header class:frozen inert={frozen}>
     <h1>{payload.clipName}</h1>
     {#if keyLine}<span class="key" title={keyLine.title}>{keyLine.text}</span>{/if}
     <ModePicker mode="cue" modes={payload.modes} durationSec={duration} onswitch={(m: DialogMode, download?: boolean) => close(() => ({ action: "switch", mode: m, ...(download ? { download: true as const } : {}) }))} />
-    <span class="hint">Drag a handle to move, or click it and use ← → (⇧ for a bar). Double-click the waveform to add, double-click a handle or press Delete to remove, double-click a band to rename. Hold {BYPASS_KEY} while dragging or adding to skip snapping; pinch or {BYPASS_KEY}-scroll to zoom. Right-click a band to send it. Double-click the slider to reset it.</span>
+    <span class="hint">Drag a handle to move, or click it and use ← → (⇧ for a bar). Double-click the waveform to add, double-click a handle or press Delete to remove, double-click a band to rename. Hold {BYPASS_KEY} while dragging or adding to skip snapping; pinch or {BYPASS_KEY}-scroll to zoom. Right-click a band to {standalone ? "export or rename" : "send"} it. Double-click the slider to reset it.</span>
     <About />
   </header>
 
@@ -165,6 +203,7 @@
       keyInNames={hasKeys ? keyInNames : null}
       onkeyinnames={(on) => (keyInNames = on)}
       onrename={renameFromMenu}
+      {standalone}
     />
   {/if}
 
@@ -172,7 +211,7 @@
     <p class="note">Session slices are rebuilt from the file. Live can’t copy warping, so if Live would warp them differently from this clip, they’re made unwarped at the file’s own tempo. Clip settings like gain reset.</p>
   {/if}
 
-  {#if checking}
+  {#if checking && !standalone}
     <p class="note" role="status">{CHECKING_CONNECTION}</p>
   {/if}
 
@@ -204,6 +243,8 @@
       busy={frozen}
       oncancel={cancel}
       onapply={apply}
+      {standalone}
+      onexportmarkers={standalone && onexportmarkers ? () => (timeline?.stop(), onexportmarkers(getExportSnapshot())) : null}
     />
   </div>
 </main>
@@ -216,6 +257,9 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  main.standalone {
+    height: 100%;
   }
   header {
     display: flex;

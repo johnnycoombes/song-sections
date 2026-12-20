@@ -1,0 +1,108 @@
+{
+  "name": "song-sections-desktop",
+  "productName": "Song Sections",
+  "version": "1.0.7",
+  "description": "Standalone desktop app that finds the sections of a song: cue points, stems, named sections, repeating patterns, musical keys, and WAV/marker exports.",
+  "author": "Matt Jackson (Surreal Machines) — Standalone Windows build",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsx build.ts --production",
+    "build:dev": "tsx build.ts",
+    "build:win": "tsx build.ts --production --ort-target=win32-x64",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "npm run build:dev && electron .",
+    "dist:win": "npm run build:win && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "fft.js": "4.0.4",
+    "ffmpeg-static": "^5.2.0",
+    "meyda": "^5.6.3",
+    "onnxruntime-node": "1.31.1"
+  },
+  "devDependencies": {
+    "@patchbayhq/svelte": "^0.1.2",
+    "@types/node": "^24.1.0",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "0.28.0",
+    "esbuild-svelte": "^0.9.5",
+    "svelte": "^5",
+    "tsx": "^4.19.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.5"
+  },
+  "build": {
+    "appId": "com.surrealmachines.songsections.standalone",
+    "productName": "Song Sections",
+    "copyright": "MIT License — Song Sections",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "extraResources": [
+      {
+        "from": "../models",
+        "to": "models",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "native/package.json",
+        "to": "native/package.json"
+      },
+      {
+        "from": "native/node_modules",
+        "to": "native/node_modules",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "../licenses",
+        "to": "licenses",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        }
+      ],
+      "fileAssociations": [
+        {
+          "ext": ["wav", "aif", "aiff", "mp3", "flac", "ogg", "m4a"],
+          "name": "Audio File",
+          "role": "Viewer"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Song Sections",
+      "artifactName": "Song-Sections-Setup-${version}-win-x64.${ext}"
+    }
+  }
+}

@@ -23,9 +23,20 @@ export const SEND_ALL_STEMS = "Send all stems to new tracks";
 export function sendItems(
   source: SendSource,
   unit: SendUnit = "sections",
-  cell: { rest?: boolean; stems?: boolean } = {},
+  cell: { rest?: boolean; stems?: boolean; standalone?: boolean } = {},
 ): { section: SendItem[]; all: SendItem[] } {
   const rest = cell.rest === true;
+  if (cell.standalone) {
+    const oneLabel = unit === "patterns" ? "Export this slice as WAV…" : "Export this section as WAV…";
+    return {
+      section: [{ target: "audioSection", label: oneLabel, disabled: rest }],
+      all: [
+        { target: "drumRack", label: `Export all ${source} ${unit} as WAVs…` },
+        { target: "audioWhole", label: `Export full ${source} as WAV…` },
+        ...(cell.stems ? [{ target: "allStems" as const, label: "Export all stems & markers…" }] : []),
+      ],
+    };
+  }
   return {
     section: [
       { target: "simpler", label: "Send to Simpler", disabled: rest },

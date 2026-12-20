@@ -4,7 +4,8 @@ import { abortError } from "../core/abort.js";
 // meyda ships CommonJS at runtime (module.exports = Meyda) but ESM-style
 // typings (export default Meyda); under nodenext the default import is typed
 // as the whole module, so retype it as the object it actually is.
-const Meyda = MeydaModule as unknown as typeof MeydaModule.default;
+type MeydaApi = typeof MeydaModule extends { default: infer D } ? D : typeof MeydaModule;
+const Meyda = MeydaModule as unknown as MeydaApi;
 
 export const BLOCK_SEC = 0.5;
 const MFCC_DIMS = 13;
