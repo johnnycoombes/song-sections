@@ -9,12 +9,18 @@ import type {
   ProgressEvent,
   QuickExportRequest,
   SessionPayload,
+  SetCacheDirResult,
+  SettingsState,
   StandaloneExportSnapshot,
 } from "../shared/ipc.js";
 import type { DialogMode, StructurePrefs } from "../../../src/dialog/protocol.js";
 
 const api: DesktopApi = {
   getInitState: () => ipcRenderer.invoke("app:init") as Promise<AppInitState>,
+  getSettings: () => ipcRenderer.invoke("settings:get") as Promise<SettingsState>,
+  chooseCacheFolderDialog: () => ipcRenderer.invoke("settings:choose-cache-folder") as Promise<string | null>,
+  setCacheFolder: (folderPath: string | null, moveExisting: boolean) =>
+    ipcRenderer.invoke("settings:set-cache-folder", folderPath, moveExisting) as Promise<SetCacheDirResult>,
   openFileDialog: () => ipcRenderer.invoke("file:dialog") as Promise<string | null>,
   openFile: (filePath: string) => ipcRenderer.invoke("file:open", filePath) as Promise<SessionPayload | null>,
   cancelOperation: () => ipcRenderer.invoke("op:cancel") as Promise<void>,
@@ -29,7 +35,7 @@ const api: DesktopApi = {
     ipcRenderer.invoke("export:markers", snapshot, format) as Promise<ExportResult>,
   openPathInExplorer: (targetPath: string) => ipcRenderer.invoke("shell:open-path", targetPath) as Promise<void>,
   openCacheFolder: () => ipcRenderer.invoke("app:open-cache") as Promise<void>,
-  clearCache: () => ipcRenderer.invoke("app:clear-cache") as Promise<{ clearedBytes: number }>,
+  clearCache: () => ipcRenderer.invoke("app:clear-cache") as Promise<{ clearedBytes: number; settings: SettingsState }>,
   getPathForFile: (file: File) => {
     try {
       return webUtils.getPathForFile(file);
@@ -53,7 +59,7 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("file:open-request", listener);
   },
   onMenuAction(cb) {
-    const listener = (_e: Electron.IpcRendererEvent, action: "open" | "export" | "export-markers") => cb(action);
+    const listener = (_e: Electron.IpcRendererEvent, action: "open" | "export" | "export-markers" | "settings") => cb(action);
     ipcRenderer.on("menu:action", listener);
     return () => ipcRenderer.removeListener("menu:action", listener);
   },

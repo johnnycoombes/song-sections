@@ -87,16 +87,40 @@ export interface ExportResult {
   summary: string;
 }
 
+export interface StorageUsage {
+  cacheBytes: number;
+  stemsBytes: number;
+  modelsBytes: number;
+  totalBytes: number;
+}
+
+export interface SettingsState {
+  cacheDir: string;
+  defaultCacheDir: string;
+  isCustom: boolean;
+  usage: StorageUsage;
+}
+
+export interface SetCacheDirResult {
+  settings: SettingsState;
+  models: ModelsStatus;
+  movedDirs: string[];
+}
+
 export interface AppInitState {
   version: string;
   recentFiles: RecentFile[];
   models: ModelsStatus;
+  settings: SettingsState;
   initialFile: string | null;
 }
 
 /** Preload bridge exposed on window.songSections. */
 export interface DesktopApi {
   getInitState(): Promise<AppInitState>;
+  getSettings(): Promise<SettingsState>;
+  chooseCacheFolderDialog(): Promise<string | null>;
+  setCacheFolder(folderPath: string | null, moveExisting: boolean): Promise<SetCacheDirResult>;
   openFileDialog(): Promise<string | null>;
   openFile(filePath: string): Promise<SessionPayload | null>;
   cancelOperation(): Promise<void>;
@@ -108,12 +132,12 @@ export interface DesktopApi {
   exportMarkers(snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult>;
   openPathInExplorer(targetPath: string): Promise<void>;
   openCacheFolder(): Promise<void>;
-  clearCache(): Promise<{ clearedBytes: number }>;
+  clearCache(): Promise<{ clearedBytes: number; settings: SettingsState }>;
   getPathForFile(file: File): string;
   onProgress(cb: (p: ProgressEvent | null) => void): () => void;
   onError(cb: (message: string) => void): () => void;
   onOpenFileRequest(cb: (filePath: string) => void): () => void;
-  onMenuAction(cb: (action: "open" | "export" | "export-markers") => void): () => void;
+  onMenuAction(cb: (action: "open" | "export" | "export-markers" | "settings") => void): () => void;
   /** Invoked by main process if FFmpeg is unavailable and Web Audio fallback decoding is requested. */
   onDecodeRequest(cb: (req: { uploadUrl: string; fileUrl: string }) => void): () => void;
   notifyDecodeComplete(uploadId: string, error?: string): void;

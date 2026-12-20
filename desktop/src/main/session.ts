@@ -166,6 +166,40 @@ export class DesktopSessionManager {
     }
   }
 
+  getStorageDir(): string {
+    return this.opts.storageDir;
+  }
+
+  /** Stops any in-flight background Structure run so cache/stems/models files can be safely moved or cleared on Windows. */
+  async prepareForCacheChange(): Promise<void> {
+    if (this.background) {
+      const bg = this.background;
+      this.background = null;
+      bg.run.abort();
+      await bg.run.settled.catch(() => undefined);
+    }
+  }
+
+  /** Switches the active cache/storage folder at runtime without requiring an app restart. */
+  async setStorageDir(nextStorageDir: string): Promise<void> {
+    await this.prepareForCacheChange();
+    this.opts.storageDir = nextStorageDir;
+    const t = this.track;
+    if (t) {
+      t.stemsDir = await this.findStems(this.stemFolder(t.audio.hash), false);
+      const installed = await modelsInstalled(nextStorageDir).catch(() => false);
+      t.modeInfo.structure = {
+        ...t.modeInfo.structure,
+        needsDownload: !t.structure && !installed,
+      };
+      this.opts.mediaServer.setMedia({
+        mediaId: t.mediaId,
+        audioPath: t.audio.previewPath,
+        stemsDir: t.stemsDir,
+      });
+    }
+  }
+
   async getModelsStatus(): Promise<ModelsStatus> {
     const plat = this.platformStatus();
     const installed = await modelsInstalled(this.opts.storageDir).catch(() => false);
