@@ -12,6 +12,9 @@ import { padIndex, safeFileName, sureKeyShort, uniqueFileNames } from "./naming.
 export interface ExportContext {
   trackName: string;
   audioFileName: string;
+  /** Full path to the original audio file on disk (used for Rekordbox XML Location & ANLZ lookup). */
+  audioFilePath?: string;
+  fileSizeBytes?: number | null;
   mixPath: string;
   durationSec: number;
   mode: DialogMode;
@@ -189,6 +192,8 @@ export async function exportBundle(
     const markerInput: MarkerExportInput = {
       trackName: ctx.trackName,
       audioFileName: basename(ctx.audioFileName),
+      audioFilePath: ctx.audioFilePath,
+      fileSizeBytes: ctx.fileSizeBytes,
       durationSec: ctx.durationSec,
       mode: ctx.mode,
       sections: req.sections,

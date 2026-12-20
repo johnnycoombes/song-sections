@@ -47,12 +47,14 @@ Click **Export…** (`Ctrl+E`) to export any combination in one batch into a `<S
 - **Mix WAV slices** — sample-accurate PCM WAVs cut at your edited sections (or cut by the active **Slice by** stem pattern lane).
 - **Full separated stems** — full-length 44.1 kHz stereo `drums.wav`, `bass.wav`, `vocals.wav`, and `other.wav`.
 - **Per-stem pattern WAV slices** — each stem sliced at its own pattern lane cuts into `slices/<stem>/`.
-- **DAW marker & region files** (also accessible via **Export Markers…** / `Ctrl+Shift+M`):
+- **DAW & DJ marker / cue files** (also accessible via **Export Markers…** / `Ctrl+Shift+M`):
+  - **Rekordbox 7 XML** (`.rekordbox.xml`) — Memory Cues for all sections, colored Hot Cues A–H for the first 8 sections, beatgrid (`TEMPO`), musical key (`Tonality`), and a `Song Sections` playlist ready to import via Rekordbox's `rekordbox xml` sidebar.
   - **CSV** (`.sections.csv`) — index, label, start/end/duration in seconds and `MM:SS.mmm`, key, and hex color.
   - **JSON** (`.sections.json`) — full structured metadata including BPM, beats, downbeats, keys, sections, and per-stem pattern slices.
   - **Audacity Labels** (`.audacity.txt`) — tab-separated region labels importable directly into Audacity.
   - **REAPER Regions** (`.reaper.csv`) — Region/Marker Manager CSV with region IDs and colors.
   - **CUE Sheet** (`.cue`) — standard audio CUE sheet with track indices.
+- **Direct Rekordbox 7 Song Structure (Phrase Bar · PSSI)** — in the Export / Export Markers dialog, write Song Sections directly into a track's local Rekordbox `ANLZ0000.EXT` file (`%APPDATA%\Pioneer\rekordbox\share\PIONEER\USBANLZ\`, or browse to an external drive's `USBANLZ` folder) aligned to Rekordbox's own `PQTZ` beatgrid, with Mid (`Intro / Verse 1–6 / Bridge / Chorus / Outro`) or High/Club (`Intro / Up / Down / Chorus / Outro`) phrase moods and an automatic `.bak` backup. *(Close Rekordbox 7 before writing, then reopen to see the updated Phrase Bar.)*
 
 You can also **right-click** any section band or stem pattern cell for one-click exports:
 - **Export this section / slice as WAV…**

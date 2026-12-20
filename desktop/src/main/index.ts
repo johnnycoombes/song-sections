@@ -26,10 +26,18 @@ import {
   type ExportResult,
   type MarkerFormat,
   type QuickExportRequest,
+  type RekordboxAnlzStatus,
+  type RekordboxPhraseExportResult,
+  type RekordboxPhraseMood,
   type SetCacheDirResult,
   type SettingsState,
   type StandaloneExportSnapshot,
 } from "../shared/ipc.js";
+import {
+  defaultRekordboxAnlzRoots,
+  findTrackAnlzFiles,
+  writeRekordboxSongStructure,
+} from "../export/rekordboxAnlz.js";
 import {
   clearStorageCache,
   inspectStorageUsage,
@@ -503,8 +511,9 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
       return { cancelled: true, outputPath: "", isDirectory: true, fileCount: 0, summary: "" };
     }
 
+    const fileStat = ctx.audioFilePath ? await stat(ctx.audioFilePath).catch(() => null) : null;
     const bundle = await exportBundle(
-      ctx,
+      { ...ctx, fileSizeBytes: fileStat?.size ?? null },
       {
         sections: opts.snapshot.sections,
         pieces: opts.snapshot.pieces,
@@ -532,10 +541,13 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     async (_e, snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult> => {
       const ctx = session?.getExportContext();
       if (!ctx || !mainWindow) throw new Error("No audio file is currently open.");
+      const fileStat = ctx.audioFilePath ? await stat(ctx.audioFilePath).catch(() => null) : null;
 
       const markerInput: MarkerExportInput = {
         trackName: ctx.trackName,
         audioFileName: ctx.audioFileName,
+        audioFilePath: ctx.audioFilePath,
+        fileSizeBytes: fileStat?.size ?? null,
         durationSec: ctx.durationSec,
         mode: ctx.mode,
         sections: snapshot.sections,
@@ -560,7 +572,7 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
           outputPath: picked.filePaths[0],
           isDirectory: true,
           fileCount: written.length,
-          summary: `Exported ${written.length} marker files (CSV, JSON, Audacity, REAPER, CUE)`,
+          summary: `Exported ${written.length} marker files (CSV, JSON, Audacity, REAPER, CUE, Rekordbox XML)`,
         };
       }
 
@@ -579,6 +591,72 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
         isDirectory: false,
         fileCount: 1,
         summary: `Exported ${meta.label} to "${basename(picked.filePath)}"`,
+      };
+    },
+  );
+
+  ipcMain.handle("rekordbox:find-anlz", async (_e, customRoot?: string | null): Promise<RekordboxAnlzStatus> => {
+    const ctx = session?.getExportContext();
+    const roots = customRoot && customRoot.trim().length > 0 ? [resolve(customRoot.trim())] : defaultRekordboxAnlzRoots();
+    const searchedDir = roots[0] ?? "";
+    if (!ctx?.audioFilePath || roots.length === 0) {
+      return { found: false, extPath: null, datPath: null, searchedDir };
+    }
+    const match = await findTrackAnlzFiles(ctx.audioFilePath, roots);
+    return {
+      found: match !== null,
+      extPath: match?.extPath ?? null,
+      datPath: match?.datPath ?? null,
+      searchedDir,
+    };
+  });
+
+  ipcMain.handle("rekordbox:choose-root", async (): Promise<string | null> => {
+    if (!mainWindow) return null;
+    const defaultRoot = defaultRekordboxAnlzRoots()[0];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Select Rekordbox USBANLZ Folder",
+      defaultPath: defaultRoot && existsSync(defaultRoot) ? defaultRoot : undefined,
+      properties: ["openDirectory"],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle(
+    "rekordbox:write-phrases",
+    async (
+      _e,
+      snapshot: StandaloneExportSnapshot,
+      mood: RekordboxPhraseMood,
+      customRoot?: string | null,
+    ): Promise<RekordboxPhraseExportResult> => {
+      const ctx = session?.getExportContext();
+      if (!ctx?.audioFilePath) throw new Error("No audio file is currently open.");
+      const roots = customRoot && customRoot.trim().length > 0 ? [resolve(customRoot.trim())] : defaultRekordboxAnlzRoots();
+      const match = await findTrackAnlzFiles(ctx.audioFilePath, roots);
+      if (!match) {
+        throw new Error(
+          "Track not found in Rekordbox's USBANLZ folder. Import and analyze the track in Rekordbox 7 first, or browse to your Rekordbox USBANLZ folder if your library is on an external drive.",
+        );
+      }
+
+      const res = await writeRekordboxSongStructure({
+        extPath: match.extPath,
+        datPath: match.datPath,
+        sections: snapshot.sections,
+        fallbackBeats: ctx.beats,
+        fallbackBpm: ctx.bpm,
+        durationSec: ctx.durationSec,
+        mood: mood === "high" ? 1 : 2,
+      });
+
+      const gridNote = res.usedRekordboxGrid ? "aligned to Rekordbox beatgrid" : "aligned to detected beats";
+      return {
+        extPath: res.extPath,
+        backupPath: res.backupPath,
+        phraseCount: res.phraseCount,
+        usedRekordboxGrid: res.usedRekordboxGrid,
+        summary: `Wrote ${res.phraseCount} Rekordbox 7 phrases (${gridNote}). Reopen Rekordbox 7 to see them.`,
       };
     },
   );

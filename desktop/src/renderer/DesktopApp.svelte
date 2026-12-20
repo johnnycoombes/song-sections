@@ -15,6 +15,7 @@
     ModelsStatus,
     ProgressEvent,
     RecentFile,
+    RekordboxPhraseMood,
     SessionPayload,
     SettingsState,
     StandaloneExportSnapshot,
@@ -248,6 +249,20 @@
     }
   }
 
+  async function handleWriteRekordboxPhrases(mood: RekordboxPhraseMood, customRoot?: string | null) {
+    if (!exportModal) return;
+    exporting = true;
+    try {
+      const res = await api.writeRekordboxPhrases(exportModal.snapshot, mood, customRoot);
+      exportModal = null;
+      showToast("ok", res.summary, res.extPath);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      exporting = false;
+    }
+  }
+
   function onDragEnter(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
@@ -440,6 +455,9 @@
       onclose={() => (exportModal = null)}
       onbatch={handleBatchExport}
       onsinglemarker={handleSingleMarkerExport}
+      onfindrekordbox={(root) => api.findRekordboxAnlz(root)}
+      onchooserekordboxroot={() => api.chooseRekordboxAnlzRoot()}
+      onwriterekordboxphrases={handleWriteRekordboxPhrases}
     />
   {/if}
 

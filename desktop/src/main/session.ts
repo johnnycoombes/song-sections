@@ -789,6 +789,7 @@ export class DesktopSessionManager {
     return {
       trackName: t.trackName,
       audioFileName: basename(t.filePath),
+      audioFilePath: t.filePath,
       mixPath: t.pcmFile.path,
       durationSec: t.audio.durationSec,
       mode: t.mode,

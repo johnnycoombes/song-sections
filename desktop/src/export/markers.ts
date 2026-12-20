@@ -4,10 +4,15 @@ import { clipKey, keyLong, sectionKeys } from "../../../src/key/key.js";
 import type { StemName } from "../../../src/structure/contract.js";
 import type { MarkerFormat } from "../shared/ipc.js";
 import { rgbHex, sureKeyShort } from "./naming.js";
+import { formatRekordboxXml } from "./rekordboxXml.js";
 
 export interface MarkerExportInput {
   trackName: string;
   audioFileName: string;
+  /** Full path to the source audio file on disk (used for Rekordbox XML Location URI). */
+  audioFilePath?: string;
+  /** File size in bytes on disk (optional, used in Rekordbox XML Size attribute). */
+  fileSizeBytes?: number | null;
   durationSec: number;
   mode: DialogMode;
   sections: Section[];
@@ -33,6 +38,7 @@ export const MARKER_FORMAT_META: Record<MarkerFormat, MarkerFormatMeta> = {
   audacity: { format: "audacity", label: "Audacity Labels", extension: "txt", suffix: ".audacity.txt", filterName: "Audacity Labels" },
   reaper: { format: "reaper", label: "REAPER Regions", extension: "csv", suffix: ".reaper.csv", filterName: "REAPER Region CSV" },
   cue: { format: "cue", label: "CUE Sheet", extension: "cue", suffix: ".cue", filterName: "CUE Sheet" },
+  rekordbox: { format: "rekordbox", label: "Rekordbox 7 XML", extension: "xml", suffix: ".rekordbox.xml", filterName: "Rekordbox XML Library" },
 };
 
 function csvEscape(value: string): string {
@@ -205,5 +211,18 @@ export function formatMarkers(format: MarkerFormat, input: MarkerExportInput): s
       return formatReaperRegions(input);
     case "cue":
       return formatCueSheet(input);
+    case "rekordbox":
+      return formatRekordboxXml({
+        trackName: input.trackName,
+        audioFilePath: input.audioFilePath ?? input.audioFileName,
+        durationSec: input.durationSec,
+        sections: input.sections,
+        bpm: input.bpm,
+        beats: input.beats,
+        downbeats: input.downbeats,
+        harmony: input.harmony,
+        keyInNames: input.keyInNames,
+        fileSizeBytes: input.fileSizeBytes,
+      });
   }
 }
