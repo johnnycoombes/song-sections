@@ -6,10 +6,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildAnlzFile,
   buildPssiTag,
+  discoverRekordboxAnlzRoots,
+  extractNormalizedFilename,
   findTrackAnlzFiles,
+  inspectRekordboxTrack,
   mapSectionsToRekordboxPhrases,
   parseAnlzFile,
   parsePssiTag,
+  parseRekordboxOptionsJson,
+  parseRekordboxSettingsXml,
   readPpthFast,
   readPqtzBeats,
   writeRekordboxSongStructure,
@@ -141,6 +146,146 @@ describe("Rekordbox 7 ANLZ PSSI Song Structure reader and writer", () => {
     expect(high.entries.map((e) => e.kind)).toEqual([1, 2, 5, 2, 3, 6]);
   });
 
+  it("parses Rekordbox 6/7 options.json and rekordbox3.settings and extracts Rekordbox 7 ?/filename PPTH", () => {
+    const opts = parseRekordboxOptionsJson(
+      JSON.stringify({
+        options: [
+          ["db-path", "D:\\PIONEER\\Master\\master.db"],
+          ["analysis-data-root-path", "D:\\PIONEER\\Master\\share"],
+        ],
+      }),
+    );
+    expect(opts.dbPath).toBe("D:\\PIONEER\\Master\\master.db");
+    expect(opts.analysisDataRootPath).toBe("D:\\PIONEER\\Master\\share");
+
+    const settings = parseRekordboxSettingsXml(
+      `<PROPERTIES><VALUE name="masterDbDirectory" val="E:/DJ/PIONEER/Master"/></PROPERTIES>`,
+    );
+    expect(settings.masterDbDirectory).toBe("E:/DJ/PIONEER/Master");
+
+    expect(extractNormalizedFilename("?/My Track (Extended).mp3")).toBe("my track (extended).mp3");
+    expect(extractNormalizedFilename("C:\\Users\\DJ\\Music\\My Track (Extended).mp3")).toBe("my track (extended).mp3");
+  });
+
+  it("discovers external Rekordbox 7 library via options.json, matches ?/filename PPTH, disambiguates duplicates, and inspects strictly read-only", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ss-rb7-discover-"));
+    temps.push(root);
+
+    // Simulated AppData/Roaming/Pioneer with options.json pointing to an external Master DB folder
+    const pioneerAppDir = join(root, "AppData", "Pioneer");
+    const externalMasterDir = join(root, "ExternalDrive", "PIONEER", "Master");
+    const externalShareDir = join(externalMasterDir, "share");
+    const usbAnlzRoot = join(externalShareDir, "PIONEER", "USBANLZ");
+
+    await mkdir(join(pioneerAppDir, "rekordboxAgent", "storage"), { recursive: true });
+    await mkdir(externalMasterDir, { recursive: true });
+    await writeFile(join(externalMasterDir, "master.db"), "stub");
+    await writeFile(
+      join(pioneerAppDir, "rekordboxAgent", "storage", "options.json"),
+      JSON.stringify({
+        options: [
+          ["db-path", join(externalMasterDir, "master.db")],
+          ["analysis-data-root-path", externalShareDir],
+        ],
+      }),
+    );
+
+    const discoveredBefore = await discoverRekordboxAnlzRoots({ pioneerAppDir });
+    expect(discoveredBefore.candidateDirs).toContain(usbAnlzRoot);
+    expect(discoveredBefore.existingDirs).toEqual([]); // USBANLZ doesn't exist yet
+
+    // Create two same-named tracks in Rekordbox 7 ?/filename format with different durations/BPMs
+    const trackDirShort = join(usbAnlzRoot, "0a1", "11111111-short");
+    const trackDirRight = join(usbAnlzRoot, "0b2", "22222222-right");
+    await mkdir(trackDirShort, { recursive: true });
+    await mkdir(trackDirRight, { recursive: true });
+
+    const rb7Ppth = makePpthTag("?/Club Anthem.wav");
+    const dummyTag = makeDummyTag("PWV4", Buffer.from([1, 2, 3, 4]));
+    const existingPssi = buildPssiTag({
+      mood: 2,
+      endBeat: 129,
+      entries: [
+        { index: 1, beat: 1, kind: 1 },
+        { index: 2, beat: 33, kind: 9 },
+      ],
+      masked: false,
+    });
+
+    // Short duplicate (100 BPM, ~15s)
+    const shortExt = buildAnlzFile({
+      header: makePmaiHeader(),
+      tags: [{ fourcc: "PPTH", lenHeader: 16, lenTag: rb7Ppth.length, raw: rb7Ppth }],
+    });
+    const shortPqtz = makePqtzTag(Array.from({ length: 25 }, (_, i) => ({ beatInBar: (i % 4) + 1, bpm: 100, timeMs: i * 600 })));
+    const shortDat = buildAnlzFile({
+      header: makePmaiHeader(),
+      tags: [
+        { fourcc: "PPTH", lenHeader: 16, lenTag: rb7Ppth.length, raw: rb7Ppth },
+        { fourcc: "PQTZ", lenHeader: 24, lenTag: shortPqtz.length, raw: shortPqtz },
+      ],
+    });
+    await writeFile(join(trackDirShort, "ANLZ0000.EXT"), shortExt);
+    await writeFile(join(trackDirShort, "ANLZ0000.DAT"), shortDat);
+
+    // Matching track (120 BPM, 64s, with PWV4 placed before PPTH to test non-first-tag PPTH scan)
+    const rightExt = buildAnlzFile({
+      header: makePmaiHeader(),
+      tags: [
+        { fourcc: "PWV4", lenHeader: 16, lenTag: dummyTag.length, raw: dummyTag },
+        { fourcc: "PPTH", lenHeader: 16, lenTag: rb7Ppth.length, raw: rb7Ppth },
+        { fourcc: "PSSI", lenHeader: 32, lenTag: existingPssi.length, raw: existingPssi },
+      ],
+    });
+    const rightPqtz = makePqtzTag(Array.from({ length: 128 }, (_, i) => ({ beatInBar: (i % 4) + 1, bpm: 120, timeMs: i * 500 })));
+    const rightDat = buildAnlzFile({
+      header: makePmaiHeader(),
+      tags: [
+        { fourcc: "PPTH", lenHeader: 16, lenTag: rb7Ppth.length, raw: rb7Ppth },
+        { fourcc: "PQTZ", lenHeader: 24, lenTag: rightPqtz.length, raw: rightPqtz },
+      ],
+    });
+    const rightExtPath = join(trackDirRight, "ANLZ0000.EXT");
+    await writeFile(rightExtPath, rightExt);
+    await writeFile(join(trackDirRight, "ANLZ0000.DAT"), rightDat);
+
+    // Strictly read-only inspection must discover via options.json, pick the 120 BPM / 64s candidate,
+    // read existing PSSI, compute planned phrases, and NOT modify or create .bak on disk!
+    const audioPath = join(root, "Music", "Club Anthem.wav");
+    const inspection = await inspectRekordboxTrack({
+      audioFilePath: audioPath,
+      pioneerAppDir,
+      durationSec: 64,
+      fallbackBpm: 120,
+      mood: 2,
+      sections: [
+        { start: 0, end: 16, label: "A - intro", color: 0 },
+        { start: 16, end: 48, label: "B - chorus", color: 0 },
+        { start: 48, end: 64, label: "C - outro", color: 0 },
+      ],
+    });
+
+    expect(inspection.libraryFound).toBe(true);
+    expect(inspection.librarySource).toBe("options.json");
+    expect(inspection.found).toBe(true);
+    expect(inspection.matchType).toBe("filename");
+    expect(inspection.duplicateCandidates).toBe(2);
+    expect(inspection.extPath).toBe(rightExtPath);
+    expect(inspection.hasRekordboxGrid).toBe(true);
+    expect(inspection.rekordboxBeatCount).toBe(128);
+    expect(inspection.rekordboxBpm).toBe(120);
+    expect(inspection.existingPhrases.map((p) => p.label)).toEqual(["Intro", "Chorus"]);
+    expect(inspection.plannedPhrases.map((p) => p.label)).toEqual(["Intro", "Chorus", "Outro"]);
+
+    // Verify 100% read-only: no .bak created, original .EXT untouched byte-for-byte
+    expect(existsSync(`${rightExtPath}.bak`)).toBe(false);
+    expect(await readFile(rightExtPath)).toEqual(rightExt);
+
+    // Also verify browsing to parent folder (ExternalDrive/PIONEER/Master) resolves USBANLZ cleanly
+    const fromParent = await findTrackAnlzFiles(audioPath, [externalMasterDir], { durationSec: 64, bpm: 120 });
+    expect(fromParent?.extPath).toBe(rightExtPath);
+  });
+
   it("locates ANLZ0000.EXT via PPTH, aligns to PQTZ in .DAT, preserves other tags, and writes .bak backup", async () => {
     const root = await mkdtemp(join(tmpdir(), "ss-rb-anlz-"));
     temps.push(root);
@@ -188,6 +333,7 @@ describe("Rekordbox 7 ANLZ PSSI Song Structure reader and writer", () => {
     expect(found).not.toBeNull();
     expect(found!.extPath).toBe(extPath);
     expect(found!.datPath).toBe(datPath);
+    expect(found!.matchType).toBe("full-path");
     expect(readPqtzBeats(parseAnlzFile(datBuf))).toHaveLength(64);
 
     // Write new phrases

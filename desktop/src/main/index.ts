@@ -34,8 +34,9 @@ import {
   type StandaloneExportSnapshot,
 } from "../shared/ipc.js";
 import {
-  defaultRekordboxAnlzRoots,
-  findTrackAnlzFiles,
+  discoverRekordboxAnlzRoots,
+  inspectRekordboxTrack,
+  scanTrackAnlzFiles,
   writeRekordboxSongStructure,
 } from "../export/rekordboxAnlz.js";
 import {
@@ -595,27 +596,58 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     },
   );
 
-  ipcMain.handle("rekordbox:find-anlz", async (_e, customRoot?: string | null): Promise<RekordboxAnlzStatus> => {
-    const ctx = session?.getExportContext();
-    const roots = customRoot && customRoot.trim().length > 0 ? [resolve(customRoot.trim())] : defaultRekordboxAnlzRoots();
-    const searchedDir = roots[0] ?? "";
-    if (!ctx?.audioFilePath || roots.length === 0) {
-      return { found: false, extPath: null, datPath: null, searchedDir };
-    }
-    const match = await findTrackAnlzFiles(ctx.audioFilePath, roots);
-    return {
-      found: match !== null,
-      extPath: match?.extPath ?? null,
-      datPath: match?.datPath ?? null,
-      searchedDir,
-    };
-  });
+  ipcMain.handle(
+    "rekordbox:find-anlz",
+    async (
+      _e,
+      snapshot: StandaloneExportSnapshot,
+      mood: RekordboxPhraseMood = "mid",
+      customRoot?: string | null,
+    ): Promise<RekordboxAnlzStatus> => {
+      const ctx = session?.getExportContext();
+      if (!ctx?.audioFilePath) {
+        const discovered = await discoverRekordboxAnlzRoots({ customRoot });
+        return {
+          found: false,
+          libraryFound: discovered.existingDirs.length > 0,
+          librarySource: discovered.source,
+          masterDbPath: discovered.masterDbPath,
+          searchedDir: discovered.existingDirs[0] ?? discovered.candidateDirs[0] ?? "",
+          searchedDirs: discovered.candidateDirs,
+          scannedTracks: 0,
+          extPath: null,
+          datPath: null,
+          storedPath: null,
+          matchType: null,
+          duplicateCandidates: 0,
+          hasRekordboxGrid: false,
+          rekordboxBeatCount: 0,
+          rekordboxBpm: null,
+          existingMood: null,
+          existingPhrases: [],
+          plannedPhrases: [],
+          plannedMood: mood,
+          isMasked: false,
+        };
+      }
+      return inspectRekordboxTrack({
+        audioFilePath: ctx.audioFilePath,
+        sections: snapshot.sections,
+        fallbackBeats: ctx.beats,
+        fallbackBpm: ctx.bpm,
+        durationSec: ctx.durationSec,
+        mood: mood === "high" ? 1 : 2,
+        customRoot,
+      });
+    },
+  );
 
   ipcMain.handle("rekordbox:choose-root", async (): Promise<string | null> => {
     if (!mainWindow) return null;
-    const defaultRoot = defaultRekordboxAnlzRoots()[0];
+    const discovered = await discoverRekordboxAnlzRoots();
+    const defaultRoot = discovered.existingDirs[0] ?? discovered.candidateDirs[0];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: "Select Rekordbox USBANLZ Folder",
+      title: "Select Rekordbox Database, PIONEER, or USBANLZ Folder",
       defaultPath: defaultRoot && existsSync(defaultRoot) ? defaultRoot : undefined,
       properties: ["openDirectory"],
     });
@@ -632,17 +664,23 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     ): Promise<RekordboxPhraseExportResult> => {
       const ctx = session?.getExportContext();
       if (!ctx?.audioFilePath) throw new Error("No audio file is currently open.");
-      const roots = customRoot && customRoot.trim().length > 0 ? [resolve(customRoot.trim())] : defaultRekordboxAnlzRoots();
-      const match = await findTrackAnlzFiles(ctx.audioFilePath, roots);
-      if (!match) {
+      const discovered = await discoverRekordboxAnlzRoots({ customRoot });
+      const roots = discovered.existingDirs.length > 0 ? discovered.existingDirs : discovered.candidateDirs;
+      const scan = await scanTrackAnlzFiles(ctx.audioFilePath, roots, {
+        durationSec: ctx.durationSec,
+        bpm: ctx.bpm,
+      });
+      if (!scan.match) {
         throw new Error(
-          "Track not found in Rekordbox's USBANLZ folder. Import and analyze the track in Rekordbox 7 first, or browse to your Rekordbox USBANLZ folder if your library is on an external drive.",
+          discovered.existingDirs.length === 0
+            ? "Could not locate your Rekordbox 7 USBANLZ folder. Use 'Browse Folder…' to select your Rekordbox database folder (e.g. PIONEER\\Master, share, or USBANLZ)."
+            : `Track not found among ${scan.scannedTracks} Rekordbox analysis entries. Import and analyze the track in Rekordbox 7 first.`,
         );
       }
 
       const res = await writeRekordboxSongStructure({
-        extPath: match.extPath,
-        datPath: match.datPath,
+        extPath: scan.match.extPath,
+        datPath: scan.match.datPath,
         sections: snapshot.sections,
         fallbackBeats: ctx.beats,
         fallbackBpm: ctx.bpm,
@@ -656,7 +694,7 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
         backupPath: res.backupPath,
         phraseCount: res.phraseCount,
         usedRekordboxGrid: res.usedRekordboxGrid,
-        summary: `Wrote ${res.phraseCount} Rekordbox 7 phrases (${gridNote}). Reopen Rekordbox 7 to see them.`,
+        summary: `Committed ${res.phraseCount} Rekordbox 7 phrases (${gridNote}). Backup saved as .bak — reopen Rekordbox 7 to see them.`,
       };
     },
   );

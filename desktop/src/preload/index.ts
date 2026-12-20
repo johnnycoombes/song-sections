@@ -36,8 +36,8 @@ const api: DesktopApi = {
   batchExport: (opts: BatchExportOptions) => ipcRenderer.invoke("export:batch", opts) as Promise<ExportResult>,
   exportMarkers: (snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all") =>
     ipcRenderer.invoke("export:markers", snapshot, format) as Promise<ExportResult>,
-  findRekordboxAnlz: (customRoot?: string | null) =>
-    ipcRenderer.invoke("rekordbox:find-anlz", customRoot) as Promise<RekordboxAnlzStatus>,
+  findRekordboxAnlz: (snapshot: StandaloneExportSnapshot, mood: RekordboxPhraseMood, customRoot?: string | null) =>
+    ipcRenderer.invoke("rekordbox:find-anlz", snapshot, mood, customRoot) as Promise<RekordboxAnlzStatus>,
   chooseRekordboxAnlzRoot: () => ipcRenderer.invoke("rekordbox:choose-root") as Promise<string | null>,
   writeRekordboxPhrases: (snapshot: StandaloneExportSnapshot, mood: RekordboxPhraseMood, customRoot?: string | null) =>
     ipcRenderer.invoke("rekordbox:write-phrases", snapshot, mood, customRoot) as Promise<RekordboxPhraseExportResult>,

@@ -455,7 +455,7 @@
       onclose={() => (exportModal = null)}
       onbatch={handleBatchExport}
       onsinglemarker={handleSingleMarkerExport}
-      onfindrekordbox={(root) => api.findRekordboxAnlz(root)}
+      onfindrekordbox={(mood, root) => api.findRekordboxAnlz(exportModal!.snapshot, mood, root)}
       onchooserekordboxroot={() => api.chooseRekordboxAnlzRoot()}
       onwriterekordboxphrases={handleWriteRekordboxPhrases}
     />

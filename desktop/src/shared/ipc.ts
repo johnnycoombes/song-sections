@@ -16,11 +16,37 @@ export const ALL_MARKER_FORMATS: readonly MarkerFormat[] = ["csv", "json", "auda
 
 export type RekordboxPhraseMood = "mid" | "high";
 
+export type RekordboxLibrarySource = "options.json" | "rekordbox3.settings" | "default" | "custom" | "none";
+
+export interface RekordboxPhrasePreviewItem {
+  index: number;
+  beat: number;
+  timeSec: number;
+  label: string;
+  sourceLabel?: string;
+}
+
 export interface RekordboxAnlzStatus {
   found: boolean;
+  libraryFound: boolean;
+  librarySource: RekordboxLibrarySource;
+  masterDbPath: string | null;
+  searchedDir: string;
+  searchedDirs: string[];
+  scannedTracks: number;
   extPath: string | null;
   datPath: string | null;
-  searchedDir: string;
+  storedPath: string | null;
+  matchType: "full-path" | "filename" | null;
+  duplicateCandidates: number;
+  hasRekordboxGrid: boolean;
+  rekordboxBeatCount: number;
+  rekordboxBpm: number | null;
+  existingMood: "high" | "mid" | "low" | null;
+  existingPhrases: RekordboxPhrasePreviewItem[];
+  plannedPhrases: RekordboxPhrasePreviewItem[];
+  plannedMood: RekordboxPhraseMood;
+  isMasked: boolean;
 }
 
 export interface RekordboxPhraseExportResult {
@@ -147,7 +173,11 @@ export interface DesktopApi {
   quickExport(req: QuickExportRequest): Promise<ExportResult>;
   batchExport(opts: BatchExportOptions): Promise<ExportResult>;
   exportMarkers(snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult>;
-  findRekordboxAnlz(customRoot?: string | null): Promise<RekordboxAnlzStatus>;
+  findRekordboxAnlz(
+    snapshot: StandaloneExportSnapshot,
+    mood: RekordboxPhraseMood,
+    customRoot?: string | null,
+  ): Promise<RekordboxAnlzStatus>;
   chooseRekordboxAnlzRoot(): Promise<string | null>;
   writeRekordboxPhrases(
     snapshot: StandaloneExportSnapshot,
