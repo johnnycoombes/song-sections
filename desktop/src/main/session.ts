@@ -4,8 +4,8 @@ import { basename, extname, join } from "node:path";
 import { loadCached, saveCached } from "../../../src/analysis/cache.js";
 import { analyseCue, DEFAULT_GRANULARITY, type CueAnalysis } from "../../../src/analysis/cue.js";
 import { prepareAudio, type PreparedAudio } from "../../../src/audio/prepare.js";
-import { isAbort, throwIfAborted } from "../../../src/core/abort.js";
-import { settledOrAborted, startBackground, type BackgroundRun } from "../../../src/core/background.js";
+import { throwIfAborted } from "../../../src/core/abort.js";
+import { settledOrAborted, startBackground, type BackgroundRun, type BackgroundState } from "../../../src/core/background.js";
 import { backgroundPace, type BackgroundPace, type HostActivity } from "../../../src/core/pace.js";
 import { sharedFile, type SharedFile } from "../../../src/core/sharedFile.js";
 import {
@@ -58,6 +58,7 @@ const STAGE_TEXT: Record<StructureStage, string> = {
 
 const percent = (fraction: number) => Math.min(100, Math.max(0, Math.round(fraction * 100)));
 const megabytes = (bytes: number) => Math.max(0, Math.round(bytes / 1e6));
+const isAbort = (error: unknown): boolean => (error as { name?: unknown } | null)?.name === "AbortError";
 
 function isCueAnalysis(v: unknown): v is CueAnalysis {
   return (
@@ -667,8 +668,9 @@ export class DesktopSessionManager {
           try {
             await settledOrAborted(bg.run.settled, signal);
             throwIfAborted(signal);
-            if (bg.run.state === "done" && bg.run.result) return bg.run.result;
-            if (bg.run.state === "failed" && bg.run.error) throw bg.run.error;
+            const finalState: BackgroundState = bg.run.state;
+            if (finalState === "done" && bg.run.result) return bg.run.result;
+            if (finalState === "failed" && bg.run.error) throw bg.run.error;
           } finally {
             unwatch();
             detach();
