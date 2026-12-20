@@ -53,19 +53,27 @@
     "extraResources": [
       {
         "from": "../models",
-        "to": "models"
+        "to": "models",
+        "filter": ["**/*"]
       },
       {
-        "from": "native",
-        "to": "native"
+        "from": "native/package.json",
+        "to": "native/package.json"
+      },
+      {
+        "from": "native/node_modules",
+        "to": "native/node_modules",
+        "filter": ["**/*"]
       },
       {
         "from": "bin",
-        "to": "bin"
+        "to": "bin",
+        "filter": ["**/*"]
       },
       {
         "from": "../licenses",
-        "to": "licenses"
+        "to": "licenses",
+        "filter": ["**/*"]
       }
     ],
     "win": {
@@ -73,10 +81,6 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
-        },
-        {
-          "target": "portable",
           "arch": ["x64"]
         },
         {
@@ -99,9 +103,6 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Song Sections",
       "artifactName": "Song-Sections-Setup-${version}-win-x64.${ext}"
-    },
-    "portable": {
-      "artifactName": "Song-Sections-Portable-${version}-win-x64.${ext}"
     }
   }
 }

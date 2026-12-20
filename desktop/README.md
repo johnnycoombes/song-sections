@@ -31,8 +31,7 @@ npm run dist:win
 
 Packaged outputs are written to `desktop/release/`:
 - `Song-Sections-Setup-1.0.7-win-x64.exe` (NSIS installer)
-- `Song-Sections-Portable-1.0.7-win-x64.exe` (single-file portable executable)
-- `Song Sections-1.0.7-win.zip` (portable unpacked zip archive)
+- `Song Sections-1.0.7-win.zip` (portable unpacked zip archive — extract and run `Song Sections.exe`)
 
 ## Running in Development
 

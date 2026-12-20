@@ -49,18 +49,31 @@ jobs:
             "$unpacked\resources\models\weightmap.json",
             "$unpacked\resources\models\htdemucs_core.onnx",
             "$unpacked\resources\models\allin1_harmonix_fold0.onnx",
+            "$unpacked\resources\native\package.json",
+            "$unpacked\resources\native\node_modules\onnxruntime-node\package.json",
             "$unpacked\resources\native\node_modules\onnxruntime-node\bin\napi-v6\win32\x64\onnxruntime_binding.node",
             "$unpacked\resources\native\node_modules\onnxruntime-node\bin\napi-v6\win32\x64\onnxruntime.dll",
             "$unpacked\resources\bin\ffmpeg.exe"
           )
+          $missing = @()
           foreach ($file in $required) {
             if (-not (Test-Path $file)) {
-              Write-Error "Missing required packaged file: $file"
-              exit 1
+              Write-Host "::error::Missing required packaged file: $file"
+              $missing += $file
+            } else {
+              Write-Host "OK: $file ($((Get-Item $file).Length) bytes)"
             }
-            Write-Host "OK: $file ($((Get-Item $file).Length) bytes)"
           }
-          node -e "const ort = require('./release/win-unpacked/resources/native/node_modules/onnxruntime-node'); console.log('ONNX Runtime loaded:', typeof ort.InferenceSession, typeof ort.Tensor);"
+          if ($missing.Count -gt 0) {
+            Get-ChildItem -Recurse -Depth 3 "$unpacked\resources" | Select-Object FullName
+            exit 1
+          }
+          $ortOut = node -e "const ort = require('./release/win-unpacked/resources/native/node_modules/onnxruntime-node'); console.log('ONNX Runtime loaded:', typeof ort.InferenceSession, typeof ort.Tensor);" 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::ONNX Runtime load failed: $ortOut"
+            exit 1
+          }
+          Write-Host $ortOut
           Get-ChildItem release\*.exe, release\*.zip | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows Installer (.exe)
@@ -70,16 +83,9 @@ jobs:
           path: desktop/release/Song-Sections-Setup-*-win-x64.exe
           if-no-files-found: error
 
-      - name: Upload Windows Portable (.exe)
+      - name: Upload Windows Portable (.zip)
         uses: actions/upload-artifact@v4
         with:
-          name: Song-Sections-Windows-x64-Portable
-          path: desktop/release/Song-Sections-Portable-*-win-x64.exe
-          if-no-files-found: error
-
-      - name: Upload Windows Archive (.zip)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Song-Sections-Windows-x64-Zip
+          name: Song-Sections-Windows-x64-Portable-Zip
           path: desktop/release/*.zip
           if-no-files-found: error
