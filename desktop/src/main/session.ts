@@ -42,7 +42,7 @@ import {
 } from "../../../src/structure/models.js";
 import { assertSupportedPlatform } from "../../../src/structure/runtime.js";
 import type { ExportContext } from "../export/audio.js";
-import type { ModelsStatus, ProgressEvent, SessionPayload } from "../shared/ipc.js";
+import type { BeatgridOverride, ModelsStatus, ProgressEvent, SessionPayload } from "../shared/ipc.js";
 import { ensurePcmAudio, type FallbackWebAudioDecoder } from "./decoder.js";
 import type { DesktopMediaServer } from "./mediaServer.js";
 
@@ -124,6 +124,7 @@ interface TrackState {
   modeInfo: ModeInfo;
   prefs: StructurePrefs;
   keyInNames: boolean;
+  beatgridOverride: BeatgridOverride | null;
 }
 
 export class DesktopSessionManager {
@@ -466,6 +467,10 @@ export class DesktopSessionManager {
       this.background?.run.key === t.audio.hash &&
       this.background.run.state === "running";
 
+    const effectiveBpm = t.beatgridOverride?.bpm ?? t.structure?.bpm ?? null;
+    const effectiveBeats = t.beatgridOverride?.beats ?? t.structure?.beats;
+    const effectiveDownbeats = t.beatgridOverride?.downbeats ?? t.structure?.downbeats;
+
     const audioUrl = `media/${t.mediaId}/audio.wav`;
     const base = {
       view: "arrangement" as const,
@@ -476,7 +481,7 @@ export class DesktopSessionManager {
       sourceColor: DEFAULT_SOURCE_COLOR,
       output: "both" as const,
       warpNote: false,
-      tempo: t.structure?.bpm ?? undefined,
+      tempo: effectiveBpm ?? undefined,
       modes: {
         structure: { ...t.modeInfo.structure, background: bgRunning },
       },
@@ -492,18 +497,29 @@ export class DesktopSessionManager {
         : null;
       // Standalone has no Live bar grid, so snapTarget uses downbeats.
       const prefs: StructurePrefs = { ...t.prefs, snapTarget: "downbeats" };
+      const effectiveAnalysis: StructureAnalysis = t.beatgridOverride
+        ? {
+            ...t.structure,
+            bpm: t.beatgridOverride.bpm,
+            beats: t.beatgridOverride.beats,
+            downbeats: t.beatgridOverride.downbeats,
+          }
+        : t.structure;
       payload = {
         ...base,
         ...prefs,
         mode: "structure",
-        analysis: t.structure,
+        analysis: effectiveAnalysis,
         barGrid: null,
         beatGrid: null,
         stemUrls,
         patterns: t.patterns,
       };
     } else {
-      const sg = t.structure ? { beats: t.structure.beats, downbeats: t.structure.downbeats } : null;
+      const sg =
+        effectiveBeats && effectiveDownbeats
+          ? { beats: effectiveBeats, downbeats: effectiveDownbeats }
+          : null;
       payload = {
         ...base,
         mode: "cue",
@@ -525,7 +541,10 @@ export class DesktopSessionManager {
       trackName: t.trackName,
       payload,
       hasStems: t.stemsDir !== null,
-      bpm: t.structure?.bpm ?? null,
+      bpm: effectiveBpm,
+      beats: effectiveBeats,
+      downbeats: effectiveDownbeats,
+      beatgridOverride: t.beatgridOverride,
     };
   }
 
@@ -610,6 +629,7 @@ export class DesktopSessionManager {
           modeInfo,
           prefs: { ...(settings.structure ?? DEFAULT_STRUCTURE_PREFS), snapTarget: "downbeats" },
           keyInNames: settings.keyInNames ?? true,
+          beatgridOverride: null,
         };
         return nextTrack;
       } catch (err) {
@@ -783,6 +803,13 @@ export class DesktopSessionManager {
     }
   }
 
+  applyBeatgridOverride(override: BeatgridOverride | null): SessionPayload | null {
+    const t = this.track;
+    if (!t) return null;
+    t.beatgridOverride = override;
+    return this.buildSessionPayload(t);
+  }
+
   getExportContext(): ExportContext | null {
     const t = this.track;
     if (!t) return null;
@@ -795,9 +822,9 @@ export class DesktopSessionManager {
       mode: t.mode,
       stemsDir: t.stemsDir,
       harmony: t.mode === "structure" && t.stemsDir && t.stemsHarmony ? t.stemsHarmony : t.mixHarmony,
-      bpm: t.structure?.bpm ?? null,
-      beats: t.structure?.beats,
-      downbeats: t.structure?.downbeats,
+      bpm: t.beatgridOverride?.bpm ?? t.structure?.bpm ?? null,
+      beats: t.beatgridOverride?.beats ?? t.structure?.beats,
+      downbeats: t.beatgridOverride?.downbeats ?? t.structure?.downbeats,
     };
   }
 

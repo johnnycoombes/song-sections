@@ -9,6 +9,9 @@ import type {
   StructurePrefs,
 } from "../../../src/dialog/protocol.js";
 import type { StemName } from "../../../src/structure/contract.js";
+import type { BeatgridOverride } from "./beatgrid.js";
+
+export type { BeatgridOverride };
 
 export type MarkerFormat = "csv" | "json" | "audacity" | "reaper" | "cue" | "rekordbox";
 
@@ -148,6 +151,9 @@ export interface SessionPayload {
   payload: DialogPayload;
   hasStems: boolean;
   bpm: number | null;
+  beats?: number[];
+  downbeats?: number[];
+  beatgridOverride?: BeatgridOverride | null;
 }
 
 /** Snapshot of the user's current edits passed to the Export modal or quick-export actions. */
@@ -242,6 +248,7 @@ export interface DesktopApi {
   cancelOperation(): Promise<void>;
   switchMode(mode: DialogMode, opts?: { download?: boolean; prefs?: StructurePrefs; keyInNames?: boolean }): Promise<SessionPayload | null>;
   reanalyse(prefs?: StructurePrefs, keyInNames?: boolean): Promise<SessionPayload | null>;
+  applyBeatgrid(override: BeatgridOverride | null): Promise<SessionPayload | null>;
   downloadModels(): Promise<ModelsStatus>;
   quickExport(req: QuickExportRequest): Promise<ExportResult>;
   batchExport(opts: BatchExportOptions): Promise<ExportResult>;
@@ -268,7 +275,7 @@ export interface DesktopApi {
   onError(cb: (message: string) => void): () => void;
   onOpenFileRequest(cb: (filePath: string) => void): () => void;
   onMenuAction(
-    cb: (action: "open" | "export" | "export-markers" | "export-ableton" | "settings" | "rekordbox-library") => void,
+    cb: (action: "open" | "export" | "export-markers" | "export-ableton" | "beatgrid-editor" | "settings" | "rekordbox-library") => void,
   ): () => void;
   /** Invoked by main process if FFmpeg is unavailable and Web Audio fallback decoding is requested. */
   onDecodeRequest(cb: (req: { uploadUrl: string; fileUrl: string }) => void): () => void;

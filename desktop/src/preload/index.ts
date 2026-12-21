@@ -3,6 +3,7 @@ import type {
   AbletonExportOptions,
   AppInitState,
   BatchExportOptions,
+  BeatgridOverride,
   DesktopApi,
   ExportResult,
   MarkerFormat,
@@ -34,6 +35,8 @@ const api: DesktopApi = {
     ipcRenderer.invoke("mode:switch", mode, opts) as Promise<SessionPayload | null>,
   reanalyse: (prefs?: StructurePrefs, keyInNames?: boolean) =>
     ipcRenderer.invoke("mode:reanalyse", prefs, keyInNames) as Promise<SessionPayload | null>,
+  applyBeatgrid: (override: BeatgridOverride | null) =>
+    ipcRenderer.invoke("beatgrid:apply", override) as Promise<SessionPayload | null>,
   downloadModels: () => ipcRenderer.invoke("models:download") as Promise<ModelsStatus>,
   quickExport: (req: QuickExportRequest) => ipcRenderer.invoke("export:quick", req) as Promise<ExportResult>,
   batchExport: (opts: BatchExportOptions) => ipcRenderer.invoke("export:batch", opts) as Promise<ExportResult>,
@@ -77,7 +80,7 @@ const api: DesktopApi = {
   onMenuAction(cb) {
     const listener = (
       _e: Electron.IpcRendererEvent,
-      action: "open" | "export" | "export-markers" | "export-ableton" | "settings" | "rekordbox-library",
+      action: "open" | "export" | "export-markers" | "export-ableton" | "beatgrid-editor" | "settings" | "rekordbox-library",
     ) => cb(action);
     ipcRenderer.on("menu:action", listener);
     return () => ipcRenderer.removeListener("menu:action", listener);

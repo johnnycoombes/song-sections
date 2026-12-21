@@ -42,6 +42,12 @@ Prebuilt Windows x64 binaries are built automatically via GitHub Actions:
 - **Rename & color:** double-click a band (or right-click a band or pattern cell and click its title) to rename; pick custom color swatches or **Auto** from the right-click menu.
 - **Zoom & reset:** `Ctrl`-scroll or pinch to zoom; double-click any slider to reset it to its default.
 
+### Beatgrid Editor & Metronome (`Ctrl+B`)
+- Click **Beatgrid & Click…** in the top bar (or **Tools → Beatgrid Editor & Metronome…** / `Ctrl+B`) to audition and refine the track's beatgrid before exporting.
+- **Web Audio Lookahead Metronome & 4-Bar Loop:** toggle the DJ cue click (`M`) with independent Click/Track volume sliders and a 4-bar audition loop (`L`).
+- **Interactive Per-Bar Warping & Global Controls:** drag any amber bar downbeat pin in the top ruler to warp adjacent bars live, press `W` to warp the nearest bar downbeat to the playhead, `Shift+Drag` the waveform to slip the grid, nudge phase (`±1ms` / `±10ms`), adjust BPM (`±0.01`, `±0.1`, `±1`, `½×`, `2×`, or **Tap Tempo**), set Beat 1 at the playhead, switch between **Bar-Warp** and **Constant** modes, and Undo/Redo (`Ctrl+Z` / `Ctrl+Y`).
+- **Flows directly into exports:** clicking **Apply Beatgrid** updates section snapping, **Ableton Live `.als` `<WarpMarkers>`**, **Rekordbox XML `<TEMPO>`**, and **Rekordbox `PSSI` phrase alignment**.
+
 ### Export Suite (Ableton Live, WAV Slices, Stems & DAW/DJ Markers)
 
 Click **Export Ableton (.als)…** (`Ctrl+Shift+A`) or **Export…** (`Ctrl+E`) to export into Ableton Live or a batch folder:
