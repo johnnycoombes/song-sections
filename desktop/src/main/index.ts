@@ -27,6 +27,8 @@ import {
   type MarkerFormat,
   type QuickExportRequest,
   type RekordboxAnlzStatus,
+  type RekordboxLibrarySnapshot,
+  type RekordboxLibraryTrackDetail,
   type RekordboxPhraseExportResult,
   type RekordboxPhraseMood,
   type SetCacheDirResult,
@@ -42,8 +44,10 @@ import {
 import {
   commitPhrasesWithRbox,
   getDefaultRboxBrowseDir,
+  inspectRekordboxLibraryTrackDetail,
   inspectTrackWithRbox,
   isRekordboxAppRunning,
+  loadRekordboxLibrarySnapshot,
 } from "../export/rboxBridge.js";
 import {
   clearStorageCache,
@@ -162,6 +166,11 @@ function buildAppMenu(getCacheDir: () => string): void {
           label: "Open Audio File…",
           accelerator: "CmdOrCtrl+O",
           click: () => mainWindow?.webContents.send("menu:action", "open"),
+        },
+        {
+          label: "Browse Rekordbox 7 Library…",
+          accelerator: "CmdOrCtrl+L",
+          click: () => mainWindow?.webContents.send("menu:action", "rekordbox-library"),
         },
         { type: "separator" },
         {
@@ -684,6 +693,17 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     });
     return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
   });
+
+  ipcMain.handle("rekordbox:library", async (_e, customRoot?: string | null): Promise<RekordboxLibrarySnapshot> => {
+    return loadRekordboxLibrarySnapshot({ customRoot, resourcesRoot });
+  });
+
+  ipcMain.handle(
+    "rekordbox:track-detail",
+    async (_e, contentId: string, customRoot?: string | null): Promise<RekordboxLibraryTrackDetail> => {
+      return inspectRekordboxLibraryTrackDetail({ contentId, customRoot, resourcesRoot });
+    },
+  );
 
   ipcMain.handle(
     "rekordbox:write-phrases",

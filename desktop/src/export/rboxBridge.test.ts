@@ -5,8 +5,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commitPhrasesWithRbox,
+  HOT_CUE_LABELS,
+  inspectRekordboxLibraryTrackDetail,
   inspectTrackWithRbox,
   loadRboxModule,
+  loadRekordboxLibrarySnapshot,
   type RboxNativeModule,
   type RboxSongStructure,
 } from "./rboxBridge.js";
@@ -262,5 +265,186 @@ describe("rbox-js native bridge (read-only master.db + guarded Anlz PSSI commit)
       [17, 9],
       [49, 10],
     ]);
+  });
+
+  it("loads Rekordbox library playlists, tracks, cue counts, and track PSSI details strictly read-only", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ss-rbox-lib-"));
+    temps.push(root);
+    const localAudio = join(root, "Track One.wav");
+    const extPath = join(root, "ANLZ0000.EXT");
+    const datPath = join(root, "ANLZ0000.DAT");
+    await writeFile(localAudio, "wav-stub");
+    await writeFile(extPath, "ext-stub");
+    await writeFile(datPath, "dat-stub");
+
+    const closeSpy = vi.fn();
+    const openSpy = vi.fn().mockReturnValue({
+      close: closeSpy,
+      shareDirectory: () => root,
+      getContents: () => [],
+      getContentByPath: () => null,
+      getContentAnlzPaths: (id: string) => (id === "t1" ? { dat: datPath, ext: extPath } : null),
+      getTracks: () => [
+        {
+          id: "t1",
+          title: "Track One",
+          artist: "DJ Test",
+          album: "Club EP",
+          genre: "House",
+          bpm: 126.5,
+          key: "8A",
+          length: 210,
+          path: localAudio,
+          analysisDataPath: "/PIONEER/USBANLZ/abc/123/ANLZ0000.DAT",
+        },
+        {
+          id: "t2",
+          title: "Streaming Track",
+          artist: "Cloud Artist",
+          path: "spotify://track/123",
+        },
+      ],
+      getPlaylistTree: () => [
+        {
+          id: "f1",
+          name: "Gigs",
+          attribute: 1,
+          parentId: "root",
+          children: [{ id: "p1", name: "Warmup", attribute: 0, parentId: "f1", children: [] }],
+        },
+      ],
+      getPlaylistSongs: (plId: string) => (plId === "p1" ? [{ playlistId: "p1", contentId: "t1" }] : []),
+      getCues: () => [
+        { id: "c1", contentId: "t1", inMsec: 0, outMsec: -1, kind: 1, comment: "Intro" },
+        { id: "c2", contentId: "t1", inMsec: 32000, outMsec: -1, kind: 5, comment: "Drop" }, // kind 5 = Hot Cue D
+        { id: "c3", contentId: "t1", inMsec: 16000, outMsec: -1, kind: 0, comment: "Break" }, // Memory Cue
+      ],
+    });
+
+    const mockRbox: RboxNativeModule = {
+      OpenMode: { ReadOnly: 0 },
+      LocationSource: { Settings: 0, Options: 1, Default: 2, Manual: 3 },
+      locateLibrary: () => ({
+        dbPath: join(root, "master.db"),
+        analysisRoot: join(root, "share"),
+        settingsRoot: root,
+        source: 1,
+        available: true,
+      }),
+      isRekordboxRunning: () => false,
+      MasterDb: {
+        fromLocationWithOpenOptions: openSpy,
+        newWithOpenOptions: openSpy,
+      },
+      Anlz: {
+        load: (p: string) => ({
+          getBeatGrid: () =>
+            p === datPath
+              ? {
+                  headerFlags: 0x00080000,
+                  beats: Array.from({ length: 64 }, (_, i) => ({
+                    beatNumber: (i % 4) + 1,
+                    tempo: 12650,
+                    time: Math.round((i * 60000) / 126.5),
+                  })),
+                }
+              : null,
+          getSongStructureSection: () =>
+            p === extPath
+              ? {
+                  version: 0,
+                  isEncrypted: false,
+                  data: {
+                    mood: 2,
+                    endBeat: 65,
+                    bank: 0,
+                    u1: 0,
+                    u2: 0,
+                    u3: 0,
+                    u4: 0,
+                    phrases: [
+                      {
+                        index: 1,
+                        beat: 1,
+                        kind: 1,
+                        k1: 0,
+                        k2: 0,
+                        b: 0,
+                        beat2: 0,
+                        beat3: 0,
+                        beat4: 0,
+                        k3: 0,
+                        fill: 0,
+                        beatFill: 0,
+                        u1: 0,
+                        u2: 0,
+                        u3: 0,
+                        u4: 0,
+                        u5: 0,
+                      },
+                      {
+                        index: 2,
+                        beat: 33,
+                        kind: 9,
+                        k1: 0,
+                        k2: 0,
+                        b: 0,
+                        beat2: 0,
+                        beat3: 0,
+                        beat4: 0,
+                        k3: 0,
+                        fill: 0,
+                        beatFill: 0,
+                        u1: 0,
+                        u2: 0,
+                        u3: 0,
+                        u4: 0,
+                        u5: 0,
+                      },
+                    ],
+                  },
+                }
+              : null,
+          setSongStructure: vi.fn(),
+          dump: vi.fn(),
+          dumpCopy: vi.fn(),
+        }),
+      },
+    };
+
+    expect(HOT_CUE_LABELS[5]).toBe("D");
+
+    const snap = loadRekordboxLibrarySnapshot({ rboxOverride: mockRbox });
+    expect(snap.available).toBe(true);
+    expect(snap.source).toBe("options.json");
+    expect(openSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ openMode: 0 }));
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(snap.tracks).toHaveLength(2);
+    expect(snap.tracks[0]).toMatchObject({
+      id: "t1",
+      title: "Track One",
+      artist: "DJ Test",
+      bpm: 126.5,
+      key: "8A",
+      localFileExists: true,
+      hotCueCount: 2,
+      memoryCueCount: 1,
+    });
+    expect(snap.tracks[1].localFileExists).toBe(false);
+    expect(snap.playlists).toEqual([
+      { id: "f1", name: "Gigs", isFolder: true, isSmart: false, depth: 0, trackIds: [] },
+      { id: "p1", name: "Warmup", isFolder: false, isSmart: false, depth: 1, trackIds: ["t1"] },
+    ]);
+
+    const detail = inspectRekordboxLibraryTrackDetail({ contentId: "t1", rboxOverride: mockRbox });
+    expect(detail.found).toBe(true);
+    expect(detail.phraseMood).toBe("mid");
+    expect(detail.phrases.map((p) => p.label)).toEqual(["Intro", "Chorus"]);
+    expect(detail.cues.map((c) => [c.slot, c.comment])).toEqual([
+      ["A", "Intro"],
+      ["D", "Drop"],
+      ["Memory", "Break"],
+    ]);
+    expect(closeSpy).toHaveBeenCalledTimes(2);
   });
 });

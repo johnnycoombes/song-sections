@@ -21,6 +21,7 @@
     StandaloneExportSnapshot,
   } from "../shared/ipc.js";
   import ExportModal from "./ExportModal.svelte";
+  import RekordboxBrowserModal from "./RekordboxBrowserModal.svelte";
   import SettingsModal from "./SettingsModal.svelte";
 
   const api: DesktopApi = (window as unknown as { songSections: DesktopApi }).songSections;
@@ -31,6 +32,7 @@
   let settings = $state<SettingsState | null>(null);
   let settingsOpen = $state(false);
   let settingsBusy = $state(false);
+  let rekordboxBrowserOpen = $state(false);
   let session = $state<SessionPayload | null>(null);
   let progress = $state<ProgressEvent | null>(null);
   let dragging = $state(false);
@@ -301,6 +303,7 @@
     unsubs.push(
       api.onMenuAction((action) => {
         if (action === "open") void openDialog();
+        else if (action === "rekordbox-library") rekordboxBrowserOpen = true;
         else if (action === "export") openExportDialog(false);
         else if (action === "export-markers") openExportDialog(true);
         else if (action === "settings") void openSettings();
@@ -335,6 +338,11 @@
 
     <div class="topbar-actions">
       <TextButton labels={{ off: "Open Audio File…", on: "Open Audio File…" }} appearance="subtle" onValueChange={openDialog} />
+      <TextButton
+        labels={{ off: "Rekordbox 7 Library…", on: "Rekordbox 7 Library…" }}
+        appearance="subtle"
+        onValueChange={() => (rekordboxBrowserOpen = true)}
+      />
       {#if session}
         <span class="meta-pill">{formatDuration(session.payload.durationSec)}</span>
         {#if session.bpm}
@@ -399,10 +407,15 @@
           <h1>Drop an audio file to find its sections</h1>
           <p class="subtitle">
             Cue point detection, AI stem separation (HT Demucs), named song sections &amp; repeating stem patterns (allin1),
-            musical key detection, and sample-accurate WAV + DAW marker exports.
+            musical key detection, and sample-accurate WAV + DAW &amp; Rekordbox 7 exports.
           </p>
           <div class="open-row">
             <TextButton labels={{ off: "Open Audio File…", on: "Open Audio File…" }} appearance="primary" onValueChange={openDialog} />
+            <TextButton
+              labels={{ off: "Browse Rekordbox 7 Library…", on: "Browse Rekordbox 7 Library…" }}
+              appearance="subtle"
+              onValueChange={() => (rekordboxBrowserOpen = true)}
+            />
           </div>
           <div class="formats">WAV · AIFF · MP3 · FLAC · OGG · Opus · M4A · AAC</div>
 
@@ -430,7 +443,7 @@
             </div>
           {/if}
         </div>
-        <div class="welcome-foot">Song Sections v{version} · MIT License · By Matt Jackson (Surreal Machines), Standalone Windows Desktop App</div>
+        <div class="welcome-foot">Song Sections v{version} · Standalone Windows Desktop App (with rbox-js GPL-3.0)</div>
       </div>
     {/if}
   </div>
@@ -458,6 +471,20 @@
       onfindrekordbox={(mood, root) => api.findRekordboxAnlz(exportModal!.snapshot, mood, root)}
       onchooserekordboxroot={() => api.chooseRekordboxAnlzRoot()}
       onwriterekordboxphrases={handleWriteRekordboxPhrases}
+    />
+  {/if}
+
+  {#if rekordboxBrowserOpen}
+    <RekordboxBrowserModal
+      busy={Boolean(progress)}
+      onclose={() => (rekordboxBrowserOpen = false)}
+      onloadlibrary={(root) => api.loadRekordboxLibrary(root)}
+      ongetdetail={(id, root) => api.getRekordboxTrackDetail(id, root)}
+      onchoosedbfolder={() => api.chooseRekordboxAnlzRoot()}
+      onopentrack={(filePath) => {
+        rekordboxBrowserOpen = false;
+        void openPath(filePath);
+      }}
     />
   {/if}
 
@@ -656,6 +683,11 @@
   }
   .open-row {
     margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .formats {
     font-size: 11px;
