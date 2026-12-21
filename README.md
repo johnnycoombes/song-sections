@@ -1,5 +1,7 @@
 # Song Sections — Standalone Windows App
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/johnnycoombes)
+
 A standalone Windows x64 desktop app that finds the sections of any song — cue points, 4-stem separation, named sections, repeating stem patterns, and musical keys — and exports sample-accurate WAV slices, separated stems, and DAW marker/region files. **No Ableton Live installation required.**
 
 Built on the open-source (MIT) **Song Sections** engine and UI by Matt Jackson ([Surreal Machines](https://surrealmachines.com)), packaged as an independent Electron desktop app. Not made or supported by Ableton.
@@ -122,6 +124,10 @@ npm start
 ## Original Ableton Live Extension
 
 This repository is forked from [SurrealMachines/song-sections](https://github.com/SurrealMachines/song-sections), and the original Ableton Live 12 extension code remains intact in `src/` and root `package.json`. If you want the `.ablx` Ableton Live extension instead of the standalone Windows app, download it from [surrealmachines.com/song-sections](https://www.surrealmachines.com/song-sections/) or [upstream Releases](https://github.com/SurrealMachines/song-sections/releases).
+
+## Support
+
+If this app is useful to you, you can support its development on Ko-fi: [ko-fi.com/johnnycoombes](https://ko-fi.com/johnnycoombes) ☕
 
 ## License
 
