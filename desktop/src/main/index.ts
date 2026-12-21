@@ -25,6 +25,7 @@ import {
   type AbletonExportOptions,
   type AppInitState,
   type BatchExportOptions,
+  type BeatgridOverride,
   type ExportResult,
   type MarkerFormat,
   type QuickExportRequest,
@@ -220,6 +221,12 @@ function buildAppMenu(getCacheDir: () => string): void {
     {
       label: "Tools",
       submenu: [
+        {
+          label: "Beatgrid Editor & Metronome…",
+          accelerator: "CmdOrCtrl+B",
+          click: () => mainWindow?.webContents.send("menu:action", "beatgrid-editor"),
+        },
+        { type: "separator" },
         {
           label: "Settings (Cache Folder)…",
           click: () => mainWindow?.webContents.send("menu:action", "settings"),
@@ -423,6 +430,10 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
 
   ipcMain.handle("mode:reanalyse", async (_e, prefs?: StructurePrefs, keyInNames?: boolean) => {
     return await session!.reanalyse(prefs, keyInNames);
+  });
+
+  ipcMain.handle("beatgrid:apply", (_e, override: BeatgridOverride | null) => {
+    return session?.applyBeatgridOverride(override) ?? null;
   });
 
   ipcMain.handle("models:download", async () => {

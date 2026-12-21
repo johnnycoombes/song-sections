@@ -10,6 +10,7 @@
     AbletonExportOptions,
     AppInitState,
     BatchExportOptions,
+    BeatgridOverride,
     DesktopApi,
     ExportResult,
     MarkerFormat,
@@ -21,6 +22,7 @@
     SettingsState,
     StandaloneExportSnapshot,
   } from "../shared/ipc.js";
+  import BeatgridModal from "./BeatgridModal.svelte";
   import ExportModal from "./ExportModal.svelte";
   import RekordboxBrowserModal from "./RekordboxBrowserModal.svelte";
   import SettingsModal from "./SettingsModal.svelte";
@@ -34,6 +36,7 @@
   let settingsOpen = $state(false);
   let settingsBusy = $state(false);
   let rekordboxBrowserOpen = $state(false);
+  let beatgridOpen = $state(false);
   let session = $state<SessionPayload | null>(null);
   let progress = $state<ProgressEvent | null>(null);
   let dragging = $state(false);
@@ -281,6 +284,25 @@
     }
   }
 
+  async function handleApplyBeatgrid(override: BeatgridOverride | null) {
+    exporting = true;
+    try {
+      const next = await api.applyBeatgrid(override);
+      if (next) session = next;
+      beatgridOpen = false;
+      showToast(
+        "ok",
+        override
+          ? `Applied ${override.mode === "warp" ? "bar-warped" : "constant"} beatgrid (${override.bpm.toFixed(2)} BPM · ${override.downbeats.length} bars).`
+          : "Reset beatgrid to auto-detected beats.",
+      );
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      exporting = false;
+    }
+  }
+
   function onDragEnter(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
@@ -320,6 +342,9 @@
       api.onMenuAction((action) => {
         if (action === "open") void openDialog();
         else if (action === "rekordbox-library") rekordboxBrowserOpen = true;
+        else if (action === "beatgrid-editor") {
+          if (session) beatgridOpen = true;
+        }
         else if (action === "export") openExportDialog(false);
         else if (action === "export-ableton") openExportDialog(false, undefined, true);
         else if (action === "export-markers") openExportDialog(true);
@@ -361,6 +386,14 @@
         onValueChange={() => (rekordboxBrowserOpen = true)}
       />
       {#if session}
+        <TextButton
+          labels={{
+            off: session.beatgridOverride ? "Beatgrid & Click*…" : "Beatgrid & Click…",
+            on: session.beatgridOverride ? "Beatgrid & Click*…" : "Beatgrid & Click…",
+          }}
+          appearance="subtle"
+          onValueChange={() => (beatgridOpen = true)}
+        />
         <TextButton
           labels={{ off: "Export Ableton (.als)…", on: "Export Ableton (.als)…" }}
           appearance="subtle"
@@ -509,6 +542,22 @@
         rekordboxBrowserOpen = false;
         void openPath(filePath);
       }}
+    />
+  {/if}
+
+  {#if beatgridOpen && session}
+    <BeatgridModal
+      trackName={session.trackName}
+      audioUrl={session.payload.audioUrl}
+      durationSec={session.payload.durationSec}
+      waveform={session.payload.waveform}
+      detectedBpm={session.bpm}
+      detectedBeats={session.beats}
+      detectedDownbeats={session.downbeats}
+      initialOverride={session.beatgridOverride ?? null}
+      busy={exporting}
+      onclose={() => (beatgridOpen = false)}
+      onapply={handleApplyBeatgrid}
     />
   {/if}
 
