@@ -62,6 +62,62 @@ export interface RekordboxPhraseExportResult {
   summary: string;
 }
 
+export interface RekordboxPlaylistItem {
+  id: string;
+  name: string;
+  isFolder: boolean;
+  isSmart: boolean;
+  depth: number;
+  trackIds: string[];
+}
+
+export interface RekordboxLibraryTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  bpm: number | null;
+  key: string | null;
+  durationSec: number | null;
+  path: string;
+  localFileExists: boolean;
+  hasAnalysis: boolean;
+  hotCueCount: number;
+  memoryCueCount: number;
+}
+
+export interface RekordboxLibraryCue {
+  slot: string; // "A".."H" or "Memory"
+  isHotCue: boolean;
+  timeSec: number;
+  endTimeSec: number | null;
+  comment: string;
+}
+
+export interface RekordboxLibrarySnapshot {
+  available: boolean;
+  rekordboxRunning: boolean;
+  source: RekordboxLibrarySource;
+  dbPath: string | null;
+  error: string | null;
+  tracks: RekordboxLibraryTrack[];
+  playlists: RekordboxPlaylistItem[];
+}
+
+export interface RekordboxLibraryTrackDetail {
+  contentId: string;
+  found: boolean;
+  extPath: string | null;
+  datPath: string | null;
+  hasRekordboxGrid: boolean;
+  rekordboxBeatCount: number;
+  rekordboxBpm: number | null;
+  phraseMood: "high" | "mid" | "low" | null;
+  phrases: RekordboxPhrasePreviewItem[];
+  cues: RekordboxLibraryCue[];
+}
+
 export interface RecentFile {
   path: string;
   name: string;
@@ -184,6 +240,8 @@ export interface DesktopApi {
     customRoot?: string | null,
   ): Promise<RekordboxAnlzStatus>;
   chooseRekordboxAnlzRoot(): Promise<string | null>;
+  loadRekordboxLibrary(customRoot?: string | null): Promise<RekordboxLibrarySnapshot>;
+  getRekordboxTrackDetail(contentId: string, customRoot?: string | null): Promise<RekordboxLibraryTrackDetail>;
   writeRekordboxPhrases(
     snapshot: StandaloneExportSnapshot,
     mood: RekordboxPhraseMood,
@@ -196,7 +254,7 @@ export interface DesktopApi {
   onProgress(cb: (p: ProgressEvent | null) => void): () => void;
   onError(cb: (message: string) => void): () => void;
   onOpenFileRequest(cb: (filePath: string) => void): () => void;
-  onMenuAction(cb: (action: "open" | "export" | "export-markers" | "settings") => void): () => void;
+  onMenuAction(cb: (action: "open" | "export" | "export-markers" | "settings" | "rekordbox-library") => void): () => void;
   /** Invoked by main process if FFmpeg is unavailable and Web Audio fallback decoding is requested. */
   onDecodeRequest(cb: (req: { uploadUrl: string; fileUrl: string }) => void): () => void;
   notifyDecodeComplete(uploadId: string, error?: string): void;

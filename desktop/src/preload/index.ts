@@ -9,6 +9,8 @@ import type {
   ProgressEvent,
   QuickExportRequest,
   RekordboxAnlzStatus,
+  RekordboxLibrarySnapshot,
+  RekordboxLibraryTrackDetail,
   RekordboxPhraseExportResult,
   RekordboxPhraseMood,
   SessionPayload,
@@ -39,6 +41,10 @@ const api: DesktopApi = {
   findRekordboxAnlz: (snapshot: StandaloneExportSnapshot, mood: RekordboxPhraseMood, customRoot?: string | null) =>
     ipcRenderer.invoke("rekordbox:find-anlz", snapshot, mood, customRoot) as Promise<RekordboxAnlzStatus>,
   chooseRekordboxAnlzRoot: () => ipcRenderer.invoke("rekordbox:choose-root") as Promise<string | null>,
+  loadRekordboxLibrary: (customRoot?: string | null) =>
+    ipcRenderer.invoke("rekordbox:library", customRoot) as Promise<RekordboxLibrarySnapshot>,
+  getRekordboxTrackDetail: (contentId: string, customRoot?: string | null) =>
+    ipcRenderer.invoke("rekordbox:track-detail", contentId, customRoot) as Promise<RekordboxLibraryTrackDetail>,
   writeRekordboxPhrases: (snapshot: StandaloneExportSnapshot, mood: RekordboxPhraseMood, customRoot?: string | null) =>
     ipcRenderer.invoke("rekordbox:write-phrases", snapshot, mood, customRoot) as Promise<RekordboxPhraseExportResult>,
   openPathInExplorer: (targetPath: string) => ipcRenderer.invoke("shell:open-path", targetPath) as Promise<void>,
@@ -67,7 +73,7 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("file:open-request", listener);
   },
   onMenuAction(cb) {
-    const listener = (_e: Electron.IpcRendererEvent, action: "open" | "export" | "export-markers" | "settings") => cb(action);
+    const listener = (_e: Electron.IpcRendererEvent, action: "open" | "export" | "export-markers" | "settings" | "rekordbox-library") => cb(action);
     ipcRenderer.on("menu:action", listener);
     return () => ipcRenderer.removeListener("menu:action", listener);
   },

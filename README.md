@@ -55,6 +55,7 @@ Click **Export…** (`Ctrl+E`) to export any combination in one batch into a `<S
   - **REAPER Regions** (`.reaper.csv`) — Region/Marker Manager CSV with region IDs and colors.
   - **CUE Sheet** (`.cue`) — standard audio CUE sheet with track indices.
 - **Direct Rekordbox 7 Song Structure (Phrase Bar · PSSI)** — in the Export / Export Markers dialog, inspects your local Rekordbox 6/7 `master.db` **strictly read-only** via `rbox-js` (with a `USBANLZ` fallback for standalone USB exports) to locate the track's exact `ANLZ0000.EXT` and `PQTZ` beatgrid, previews existing vs. planned Mid (`Intro / Verse 1–6 / Bridge / Chorus / Outro`) or High/Club (`Intro / Up / Down / Chorus / Outro`) phrases, guards against writing while Rekordbox is open, and only modifies `ANLZ0000.EXT` (with an automatic `.bak` backup) once you explicitly confirm **Commit**. *(Close Rekordbox 7 before committing, then reopen to see the updated Phrase Bar.)*
+- **Rekordbox 7 Library & Playlist Browser** (`Ctrl+L` or **Rekordbox 7 Library…**) — opens your local Rekordbox 6/7 `master.db` **strictly read-only** (`OpenMode.ReadOnly`) to browse playlists and folders, search by title/artist/album/genre/key/BPM, inspect existing Rekordbox `PSSI` phrases and Hot/Memory Cues, and double-click any local track to open & analyze it in Song Sections.
 
 You can also **right-click** any section band or stem pattern cell for one-click exports:
 - **Export this section / slice as WAV…**

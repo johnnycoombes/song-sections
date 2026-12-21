@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { copyFile, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Section } from "../../../src/core/types.js";
+import type {
+  RekordboxLibraryCue,
+  RekordboxLibrarySnapshot,
+  RekordboxLibraryTrack,
+  RekordboxLibraryTrackDetail,
+  RekordboxPlaylistItem,
+} from "../shared/ipc.js";
 import {
   extractNormalizedFilename,
   formatRekordboxPhraseLabel,
@@ -16,6 +23,18 @@ import {
   type RekordboxMood,
   type WritePssiResult,
 } from "./rekordboxAnlz.js";
+
+/** Rekordbox djmdCue.Kind -> Hot Cue letter (note: Kind 4 is unused/skipped in Rekordbox). */
+export const HOT_CUE_LABELS: Record<number, string> = {
+  1: "A",
+  2: "B",
+  3: "C",
+  5: "D",
+  6: "E",
+  7: "F",
+  8: "G",
+  9: "H",
+};
 
 /** Minimal structural typing for the native `rbox-js` NAPI-RS module (loaded dynamically from resources/native). */
 export interface RboxLibraryLocation {
@@ -33,6 +52,41 @@ export interface RboxDjmdContent {
   title?: string;
   bpm?: number;
   length?: number;
+}
+
+export interface RboxTrack {
+  id?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  genre?: string;
+  bpm?: number;
+  key?: string;
+  length?: number;
+  path: string;
+  analysisDataPath?: string;
+}
+
+export interface RboxPlaylistTreeNode {
+  id: string;
+  name: string;
+  attribute: number; // 0=List, 1=Folder, 4=SmartList
+  parentId: string;
+  children: RboxPlaylistTreeNode[];
+}
+
+export interface RboxPlaylistSong {
+  playlistId: string;
+  contentId: string;
+}
+
+export interface RboxCue {
+  id: string;
+  contentId: string;
+  inMsec: number;
+  outMsec: number;
+  kind: number; // 0 = Memory Cue, 1..3 & 5..9 = Hot Cue A..H
+  comment?: string;
 }
 
 export interface RboxAnlzPaths {
@@ -103,6 +157,10 @@ export interface RboxMasterDbInstance {
   getContents(): RboxDjmdContent[];
   getContentByPath(path: string): RboxDjmdContent | null;
   getContentAnlzPaths(id: string): RboxAnlzPaths | null;
+  getTracks?: () => RboxTrack[];
+  getPlaylistTree?: () => RboxPlaylistTreeNode[];
+  getPlaylistSongs?: (id: string) => RboxPlaylistSong[];
+  getCues?: () => RboxCue[];
 }
 
 export interface RboxNativeModule {
@@ -619,4 +677,317 @@ export async function commitPhrasesWithRbox(opts: {
     usedRekordboxGrid,
     masked: isEncrypted,
   };
+}
+
+function normalizeLocalAudioPath(rawPath: string): string {
+  let s = rawPath.trim();
+  // Rekordbox sometimes prefixes Windows paths with a leading slash: "/C:/Music/..."
+  if (/^\/[a-zA-Z]:[\\/]/.test(s)) {
+    s = s.slice(1);
+  }
+  return s;
+}
+
+function openReadOnlyMasterDb(
+  rbox: RboxNativeModule,
+  customRoot?: string | null,
+): { db: RboxMasterDbInstance | null; dbPath: string | null; source: RekordboxLibrarySource; error: string | null } {
+  const readOnlyMode = rbox.OpenMode?.ReadOnly ?? 0;
+  if (customRoot && customRoot.trim().length > 0) {
+    const foundDb = findMasterDbInCustomPath(customRoot.trim());
+    if (!foundDb) {
+      return {
+        db: null,
+        dbPath: customRoot.trim(),
+        source: "custom",
+        error: `No master.db found inside "${customRoot.trim()}". Select the folder containing Rekordbox's master.db (for example Pioneer\\rekordbox or PIONEER\\Master).`,
+      };
+    }
+    const db = rbox.MasterDb.newWithOpenOptions(foundDb, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
+    return { db, dbPath: foundDb, source: "custom", error: null };
+  }
+
+  const loc = rbox.locateLibrary();
+  const source = mapLocationSource(loc.source, rbox);
+  if (!loc.available) {
+    return {
+      db: null,
+      dbPath: loc.dbPath,
+      source,
+      error: `Rekordbox database not found (or its drive is disconnected): ${loc.dbPath}`,
+    };
+  }
+  const db = rbox.MasterDb.fromLocationWithOpenOptions(loc, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
+  return { db, dbPath: loc.dbPath, source, error: null };
+}
+
+/**
+ * Loads the entire Rekordbox 6/7 library (tracks, playlists, cue counts) strictly read-only via `rbox-js`.
+ * Always opens `master.db` with `OpenMode.ReadOnly` (0) and closes the handle before returning.
+ */
+export function loadRekordboxLibrarySnapshot(opts?: {
+  customRoot?: string | null;
+  resourcesRoot?: string;
+  rboxOverride?: RboxNativeModule | null;
+}): RekordboxLibrarySnapshot {
+  const rbox = opts?.rboxOverride !== undefined ? opts.rboxOverride : loadRboxModule(opts?.resourcesRoot);
+  if (!rbox) {
+    return {
+      available: false,
+      rekordboxRunning: false,
+      source: "none",
+      dbPath: null,
+      error: "Native rbox-js library reader is not available in this environment.",
+      tracks: [],
+      playlists: [],
+    };
+  }
+
+  const rekordboxRunning = isRekordboxAppRunning(opts?.resourcesRoot, rbox);
+  let db: RboxMasterDbInstance | null = null;
+  try {
+    const opened = openReadOnlyMasterDb(rbox, opts?.customRoot);
+    if (!opened.db) {
+      return {
+        available: false,
+        rekordboxRunning,
+        source: opened.source,
+        dbPath: opened.dbPath,
+        error: opened.error,
+        tracks: [],
+        playlists: [],
+      };
+    }
+    db = opened.db;
+
+    // Group cues by contentId in a single pass
+    const hotCueCounts = new Map<string, number>();
+    const memoryCueCounts = new Map<string, number>();
+    if (typeof db.getCues === "function") {
+      try {
+        for (const cue of db.getCues()) {
+          if (cue.kind === 0) {
+            memoryCueCounts.set(cue.contentId, (memoryCueCounts.get(cue.contentId) ?? 0) + 1);
+          } else if (HOT_CUE_LABELS[cue.kind]) {
+            hotCueCounts.set(cue.contentId, (hotCueCounts.get(cue.contentId) ?? 0) + 1);
+          }
+        }
+      } catch {
+        // Non-fatal if cue table cannot be read
+      }
+    }
+
+    const rawTracks: RboxTrack[] =
+      typeof db.getTracks === "function"
+        ? db.getTracks()
+        : db.getContents().map((c) => ({
+            id: c.id,
+            title: c.title,
+            path: c.folderPath ?? "",
+            bpm: typeof c.bpm === "number" && c.bpm > 0 ? c.bpm / 100 : undefined,
+            length: typeof c.length === "number" && c.length > 0 ? (c.length > 36000 ? c.length / 1000 : c.length) : undefined,
+          }));
+
+    const tracks: RekordboxLibraryTrack[] = [];
+    for (const t of rawTracks) {
+      const id = t.id ?? "";
+      if (!id) continue;
+      const cleanPath = normalizeLocalAudioPath(t.path ?? "");
+      const isStreamingUrl = /^[a-z]+:\/\//i.test(cleanPath);
+      const localFileExists = Boolean(cleanPath && !isStreamingUrl && existsSync(cleanPath));
+      const fallbackTitle = cleanPath ? basename(cleanPath) : "Untitled";
+      tracks.push({
+        id,
+        title: (t.title ?? "").trim() || fallbackTitle,
+        artist: (t.artist ?? "").trim(),
+        album: (t.album ?? "").trim(),
+        genre: (t.genre ?? "").trim(),
+        bpm: typeof t.bpm === "number" && Number.isFinite(t.bpm) && t.bpm > 0 ? Math.round(t.bpm * 100) / 100 : null,
+        key: t.key && t.key.trim().length > 0 ? t.key.trim() : null,
+        durationSec:
+          typeof t.length === "number" && Number.isFinite(t.length) && t.length > 0 ? Math.round(t.length) : null,
+        path: cleanPath,
+        localFileExists,
+        hasAnalysis: Boolean(t.analysisDataPath && t.analysisDataPath.trim().length > 0),
+        hotCueCount: hotCueCounts.get(id) ?? 0,
+        memoryCueCount: memoryCueCounts.get(id) ?? 0,
+      });
+    }
+
+    const playlists: RekordboxPlaylistItem[] = [];
+    if (typeof db.getPlaylistTree === "function") {
+      try {
+        const tree = db.getPlaylistTree();
+        const visit = (nodes: readonly RboxPlaylistTreeNode[], depth: number) => {
+          for (const node of nodes) {
+            const isFolder = node.attribute === 1;
+            const isSmart = node.attribute === 4;
+            let trackIds: string[] = [];
+            if (!isFolder && typeof db?.getPlaylistSongs === "function") {
+              try {
+                trackIds = db.getPlaylistSongs(node.id).map((s) => s.contentId);
+              } catch {
+                trackIds = [];
+              }
+            }
+            playlists.push({
+              id: node.id,
+              name: node.name || "Untitled Playlist",
+              isFolder,
+              isSmart,
+              depth,
+              trackIds,
+            });
+            if (Array.isArray(node.children) && node.children.length > 0) {
+              visit(node.children, depth + 1);
+            }
+          }
+        };
+        visit(tree, 0);
+      } catch {
+        // Non-fatal if playlist tree fails
+      }
+    }
+
+    return {
+      available: true,
+      rekordboxRunning,
+      source: opened.source,
+      dbPath: opened.dbPath,
+      error: null,
+      tracks,
+      playlists,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      rekordboxRunning,
+      source: "none",
+      dbPath: null,
+      error: err instanceof Error ? err.message : String(err),
+      tracks: [],
+      playlists: [],
+    };
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+}
+
+/**
+ * Inspects a single track's existing Rekordbox `PQTZ` beatgrid, `PSSI` phrases, and `djmdCue` hot/memory cues
+ * strictly read-only via `rbox-js` when selected in the Rekordbox Library Browser.
+ */
+export function inspectRekordboxLibraryTrackDetail(opts: {
+  contentId: string;
+  customRoot?: string | null;
+  resourcesRoot?: string;
+  rboxOverride?: RboxNativeModule | null;
+}): RekordboxLibraryTrackDetail {
+  const empty: RekordboxLibraryTrackDetail = {
+    contentId: opts.contentId,
+    found: false,
+    extPath: null,
+    datPath: null,
+    hasRekordboxGrid: false,
+    rekordboxBeatCount: 0,
+    rekordboxBpm: null,
+    phraseMood: null,
+    phrases: [],
+    cues: [],
+  };
+
+  const rbox = opts.rboxOverride !== undefined ? opts.rboxOverride : loadRboxModule(opts.resourcesRoot);
+  if (!rbox) return empty;
+
+  let db: RboxMasterDbInstance | null = null;
+  try {
+    const opened = openReadOnlyMasterDb(rbox, opts.customRoot);
+    if (!opened.db) return empty;
+    db = opened.db;
+
+    const cues: RekordboxLibraryCue[] = [];
+    if (typeof db.getCues === "function") {
+      try {
+        for (const c of db.getCues()) {
+          if (c.contentId !== opts.contentId) continue;
+          const isHotCue = c.kind !== 0 && Boolean(HOT_CUE_LABELS[c.kind]);
+          if (c.kind !== 0 && !isHotCue) continue;
+          cues.push({
+            slot: isHotCue ? HOT_CUE_LABELS[c.kind] : "Memory",
+            isHotCue,
+            timeSec: Math.max(0, c.inMsec / 1000),
+            endTimeSec: c.outMsec >= 0 ? c.outMsec / 1000 : null,
+            comment: (c.comment ?? "").trim(),
+          });
+        }
+        cues.sort((a, b) => {
+          if (a.isHotCue !== b.isHotCue) return a.isHotCue ? -1 : 1;
+          if (a.isHotCue && b.isHotCue) return a.slot.localeCompare(b.slot);
+          return a.timeSec - b.timeSec;
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    let anlzPaths: RboxAnlzPaths | null = null;
+    try {
+      anlzPaths = db.getContentAnlzPaths(opts.contentId);
+    } catch {
+      anlzPaths = null;
+    }
+
+    const datPath = anlzPaths?.dat && existsSync(anlzPaths.dat) ? anlzPaths.dat : null;
+    const extPath = anlzPaths?.ext && existsSync(anlzPaths.ext) ? anlzPaths.ext : null;
+    const gridInfo = readBeatGridViaRbox(rbox, datPath);
+
+    let phraseMood: "high" | "mid" | "low" | null = null;
+    let phrases: PhrasePreviewItem[] = [];
+    if (extPath) {
+      try {
+        const extAnlz = rbox.Anlz.load(extPath);
+        const sec = extAnlz.getSongStructureSection();
+        if (sec) {
+          phraseMood = sec.data.mood === 1 ? "high" : sec.data.mood === 3 ? "low" : "mid";
+          phrases = sec.data.phrases.map((p) => ({
+            index: p.index,
+            beat: p.beat,
+            timeSec: beatNumberToTimeSec(p.beat, gridInfo.beatTimesSec, gridInfo.bpm),
+            label: formatRekordboxPhraseLabel(sec.data.mood, { kind: p.kind, k1: p.k1, k2: p.k2, k3: p.k3 }),
+          }));
+        }
+      } catch {
+        // Ignore unreadable PSSI
+      }
+    }
+
+    return {
+      contentId: opts.contentId,
+      found: true,
+      extPath,
+      datPath,
+      hasRekordboxGrid: gridInfo.beatTimesSec.length > 0,
+      rekordboxBeatCount: gridInfo.beatTimesSec.length,
+      rekordboxBpm: gridInfo.bpm,
+      phraseMood,
+      phrases,
+      cues,
+    };
+  } catch {
+    return empty;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
 }
