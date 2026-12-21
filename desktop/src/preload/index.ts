@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
+  AbletonExportOptions,
   AppInitState,
   BatchExportOptions,
   DesktopApi,
@@ -36,6 +37,7 @@ const api: DesktopApi = {
   downloadModels: () => ipcRenderer.invoke("models:download") as Promise<ModelsStatus>,
   quickExport: (req: QuickExportRequest) => ipcRenderer.invoke("export:quick", req) as Promise<ExportResult>,
   batchExport: (opts: BatchExportOptions) => ipcRenderer.invoke("export:batch", opts) as Promise<ExportResult>,
+  exportAbletonProject: (opts: AbletonExportOptions) => ipcRenderer.invoke("export:ableton", opts) as Promise<ExportResult>,
   exportMarkers: (snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all") =>
     ipcRenderer.invoke("export:markers", snapshot, format) as Promise<ExportResult>,
   findRekordboxAnlz: (snapshot: StandaloneExportSnapshot, mood: RekordboxPhraseMood, customRoot?: string | null) =>
@@ -73,7 +75,10 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("file:open-request", listener);
   },
   onMenuAction(cb) {
-    const listener = (_e: Electron.IpcRendererEvent, action: "open" | "export" | "export-markers" | "settings" | "rekordbox-library") => cb(action);
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      action: "open" | "export" | "export-markers" | "export-ableton" | "settings" | "rekordbox-library",
+    ) => cb(action);
     ipcRenderer.on("menu:action", listener);
     return () => ipcRenderer.removeListener("menu:action", listener);
   },

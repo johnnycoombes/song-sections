@@ -7,6 +7,7 @@
   import StructureView from "../../../src/dialog/StructureView.svelte";
   import type { DialogResult } from "../../../src/dialog/protocol.js";
   import type {
+    AbletonExportOptions,
     AppInitState,
     BatchExportOptions,
     DesktopApi,
@@ -41,7 +42,7 @@
   let toast = $state<{ kind: "ok" | "error"; text: string; path?: string } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  let exportModal = $state<{ snapshot: StandaloneExportSnapshot; markersOnly: boolean } | null>(null);
+  let exportModal = $state<{ snapshot: StandaloneExportSnapshot; markersOnly: boolean; abletonOnly?: boolean } | null>(null);
   let cueView = $state<CueView>();
   let structureView = $state<StructureView>();
 
@@ -171,10 +172,10 @@
     return null;
   }
 
-  function openExportDialog(markersOnly = false, snapshot?: StandaloneExportSnapshot) {
+  function openExportDialog(markersOnly = false, snapshot?: StandaloneExportSnapshot, abletonOnly = false) {
     const snap = snapshot ?? currentSnapshot();
     if (!snap) return;
-    exportModal = { snapshot: snap, markersOnly };
+    exportModal = { snapshot: snap, markersOnly, abletonOnly };
   }
 
   async function handleViewAction(result: DialogResult) {
@@ -224,6 +225,21 @@
     exporting = true;
     try {
       const res = await api.batchExport(opts);
+      if (!res.cancelled) {
+        exportModal = null;
+        showToast("ok", res.summary, res.outputPath);
+      }
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function handleAbletonExport(opts: AbletonExportOptions) {
+    exporting = true;
+    try {
+      const res = await api.exportAbletonProject(opts);
       if (!res.cancelled) {
         exportModal = null;
         showToast("ok", res.summary, res.outputPath);
@@ -305,6 +321,7 @@
         if (action === "open") void openDialog();
         else if (action === "rekordbox-library") rekordboxBrowserOpen = true;
         else if (action === "export") openExportDialog(false);
+        else if (action === "export-ableton") openExportDialog(false, undefined, true);
         else if (action === "export-markers") openExportDialog(true);
         else if (action === "settings") void openSettings();
       }),
@@ -344,6 +361,11 @@
         onValueChange={() => (rekordboxBrowserOpen = true)}
       />
       {#if session}
+        <TextButton
+          labels={{ off: "Export Ableton (.als)…", on: "Export Ableton (.als)…" }}
+          appearance="subtle"
+          onValueChange={() => openExportDialog(false, undefined, true)}
+        />
         <span class="meta-pill">{formatDuration(session.payload.durationSec)}</span>
         {#if session.bpm}
           <span class="meta-pill">{Math.round(session.bpm)} BPM</span>
@@ -407,7 +429,7 @@
           <h1>Drop an audio file to find its sections</h1>
           <p class="subtitle">
             Cue point detection, AI stem separation (HT Demucs), named song sections &amp; repeating stem patterns (allin1),
-            musical key detection, and sample-accurate WAV + DAW &amp; Rekordbox 7 exports.
+            musical key detection, and exports to Ableton Live (.als), Rekordbox 7 &amp; sample-accurate WAVs.
           </p>
           <div class="open-row">
             <TextButton labels={{ off: "Open Audio File…", on: "Open Audio File…" }} appearance="primary" onValueChange={openDialog} />
@@ -464,9 +486,11 @@
       snapshot={exportModal.snapshot}
       hasStems={session.hasStems}
       markersOnly={exportModal.markersOnly}
+      abletonOnly={Boolean(exportModal.abletonOnly)}
       busy={exporting}
       onclose={() => (exportModal = null)}
       onbatch={handleBatchExport}
+      onexportableton={handleAbletonExport}
       onsinglemarker={handleSingleMarkerExport}
       onfindrekordbox={(mood, root) => api.findRekordboxAnlz(exportModal!.snapshot, mood, root)}
       onchooserekordboxroot={() => api.chooseRekordboxAnlzRoot()}

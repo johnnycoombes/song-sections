@@ -40,10 +40,13 @@ Prebuilt Windows x64 binaries are built automatically via GitHub Actions:
 - **Rename & color:** double-click a band (or right-click a band or pattern cell and click its title) to rename; pick custom color swatches or **Auto** from the right-click menu.
 - **Zoom & reset:** `Ctrl`-scroll or pinch to zoom; double-click any slider to reset it to its default.
 
-### Export Suite (WAV Slices, Stems & DAW Markers)
+### Export Suite (Ableton Live, WAV Slices, Stems & DAW/DJ Markers)
 
-Click **Export…** (`Ctrl+E`) to export any combination in one batch into a `<Song Name> - Song Sections` folder:
+Click **Export Ableton (.als)…** (`Ctrl+Shift+A`) or **Export…** (`Ctrl+E`) to export into Ableton Live or a batch folder:
 
+- **Ableton Live Set (`.als`)** — creates a self-contained `<Track Name> Project/` folder (`<Track Name>.als`, `Ableton Project Info/`, and `Samples/Imported/*.wav`) ready to open directly in **Ableton Live 12** or **Ableton Live 11+**:
+  - Sets master tempo (`BPM`), builds beat-warped audio clips (Full Mix and/or 4 separated Stems — `Drums` [Beats], `Bass` [Complex], `Vocals` [Complex Pro], `Other` [Complex]), and maps section colors to Live's 70-color palette.
+  - Supports **Arrangement + Session Scenes**, **Arrangement & Locators Only**, or **Session View Scenes Only** (Arrangement locators at every section boundary + loop-ready Session clips referencing the same full WAVs with zero duplicated slice files).
 - **Mix WAV slices** — sample-accurate PCM WAVs cut at your edited sections (or cut by the active **Slice by** stem pattern lane).
 - **Full separated stems** — full-length 44.1 kHz stereo `drums.wav`, `bass.wav`, `vocals.wav`, and `other.wav`.
 - **Per-stem pattern WAV slices** — each stem sliced at its own pattern lane cuts into `slices/<stem>/`.

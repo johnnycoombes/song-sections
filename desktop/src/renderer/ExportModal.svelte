@@ -2,6 +2,9 @@
   import { TextButton } from "@patchbayhq/svelte";
   import { onMount } from "svelte";
   import type {
+    AbletonExportOptions,
+    AbletonLayout,
+    AbletonVersion,
     BatchExportOptions,
     MarkerFormat,
     RekordboxAnlzStatus,
@@ -16,9 +19,11 @@
     snapshot: StandaloneExportSnapshot;
     hasStems: boolean;
     markersOnly?: boolean;
+    abletonOnly?: boolean;
     busy?: boolean;
     onclose: () => void;
     onbatch: (opts: BatchExportOptions) => void;
+    onexportableton: (opts: AbletonExportOptions) => void;
     onsinglemarker: (format: MarkerFormat | "all") => void;
     onfindrekordbox: (mood: RekordboxPhraseMood, customRoot?: string | null) => Promise<RekordboxAnlzStatus>;
     onchooserekordboxroot: () => Promise<string | null>;
@@ -30,9 +35,11 @@
     snapshot,
     hasStems,
     markersOnly = false,
+    abletonOnly = false,
     busy = false,
     onclose,
     onbatch,
+    onexportableton,
     onsinglemarker,
     onfindrekordbox,
     onchooserekordboxroot,
@@ -54,6 +61,13 @@
     cue: false,
     rekordbox: true,
   });
+
+  // Ableton Live Set (.als) export state
+  let abletonLayout = $state<AbletonLayout>("both");
+  let abletonVersion = $state<AbletonVersion>("live12");
+  let abletonIncludeMix = $state(true);
+  // svelte-ignore state_referenced_locally
+  let abletonIncludeStems = $state(hasStems);
 
   // Rekordbox 7 PSSI (Phrase Bar) strictly read-only inspection state until user commits
   let rbMood = $state<RekordboxPhraseMood>("mid");
@@ -91,6 +105,8 @@
   const canExportBatch = $derived(
     exportMixSlices || (exportFullStems && hasStems) || (exportStemSlices && hasStems) || activeFormats.length > 0,
   );
+  const abletonTrackCount = $derived((abletonIncludeMix ? 1 : 0) + (abletonIncludeStems && hasStems ? 4 : 0));
+  const canExportAbleton = $derived(abletonTrackCount > 0 && snapshot.sections.length > 0);
 
   function fmtTime(sec: number): string {
     const s = Math.max(0, Math.round(sec));
@@ -149,7 +165,9 @@
   }
 
   onMount(() => {
-    void scanRekordbox(rbMood, null);
+    if (!abletonOnly) {
+      void scanRekordbox(rbMood, null);
+    }
   });
 
   function submitBatch() {
@@ -160,6 +178,18 @@
       exportFullStems: hasStems && exportFullStems,
       exportStemSlices: hasStems && exportStemSlices,
       markerFormats: activeFormats,
+      keyInNames,
+    });
+  }
+
+  function submitAbleton() {
+    if (!canExportAbleton || busy) return;
+    onexportableton({
+      snapshot,
+      layout: abletonLayout,
+      includeMix: abletonIncludeMix,
+      includeStems: hasStems && abletonIncludeStems,
+      liveVersion: abletonVersion,
       keyInNames,
     });
   }
@@ -339,21 +369,111 @@
   </div>
 {/snippet}
 
+{#snippet abletonPanel(standaloneCard: boolean)}
+  <div class="section ableton-box">
+    <div class="rb-head">
+      <span class="sec-title">Ableton Live Set (.als)</span>
+      <div class="rb-badges">
+        <span class="rb-pill ok">Self-Contained Project</span>
+        <span class="rb-pill">{snapshot.sections.length} Sections</span>
+      </div>
+    </div>
+
+    <p class="rb-desc">
+      Creates <code>{trackName} Project/{trackName}.als</code> with tempo, beat-warped clips, Live color palette, Arrangement locators, and loopable Session scenes referencing <code>Samples/Imported/</code>.
+    </p>
+
+    <div class="als-grid">
+      <label class="als-field">
+        <span>Layout</span>
+        <select bind:value={abletonLayout} disabled={busy}>
+          <option value="both">Arrangement + Session Scenes</option>
+          <option value="arrangement">Arrangement &amp; Locators Only</option>
+          <option value="session">Session View Scenes Only</option>
+        </select>
+      </label>
+      <label class="als-field">
+        <span>Live Version</span>
+        <select bind:value={abletonVersion} disabled={busy}>
+          <option value="live12">Ableton Live 12</option>
+          <option value="live11">Ableton Live 11+ (11 &amp; 12)</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="als-tracks">
+      <label class="check-row compact">
+        <input type="checkbox" bind:checked={abletonIncludeMix} disabled={busy} />
+        <span>Full Mix track (Complex warp)</span>
+      </label>
+      <label class="check-row compact" class:disabled={!hasStems}>
+        <input type="checkbox" bind:checked={abletonIncludeStems} disabled={busy || !hasStems} />
+        <span>
+          4 Stem tracks (Drums, Bass, Vocals, Other)
+          {#if !hasStems}<em class="hint-inline"> — switch to Structure mode</em>{/if}
+        </span>
+      </label>
+    </div>
+
+    {#if !standaloneCard}
+      <div class="als-foot-inline">
+        <span class="rb-dim">
+          {abletonTrackCount} {abletonTrackCount === 1 ? "audio track" : "audio tracks"} ·
+          {#if abletonLayout === "both"}
+            {snapshot.sections.length} locators &amp; {snapshot.sections.length} scenes
+          {:else if abletonLayout === "arrangement"}
+            {snapshot.sections.length} Arrangement locators
+          {:else}
+            {snapshot.sections.length} Session scenes
+          {/if}
+        </span>
+        <TextButton
+          labels={{ off: busy ? "Exporting…" : "Export Ableton Set (.als)…", on: busy ? "Exporting…" : "Export Ableton Set (.als)…" }}
+          appearance="subtle"
+          disabled={busy || !canExportAbleton}
+          onValueChange={submitAbleton}
+        />
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={() => !busy && onclose()}>
   <div
     class="modal"
     role="dialog"
     aria-modal="true"
-    aria-label={markersOnly ? "Export Markers & Rekordbox 7" : "Export Audio, Markers & Rekordbox 7"}
+    aria-label={abletonOnly ? "Export Ableton Live Set (.als)" : markersOnly ? "Export Markers & Rekordbox 7" : "Export Audio, Ableton & Rekordbox 7"}
     onclick={(e) => e.stopPropagation()}
   >
     <div class="modal-head">
-      <h2>{markersOnly ? "Export Markers & Rekordbox 7" : "Export"} — <span class="track">{trackName}</span></h2>
+      <h2>
+        {abletonOnly ? "Export to Ableton Live (.als)" : markersOnly ? "Export Markers & Rekordbox 7" : "Export"} — <span class="track">{trackName}</span>
+      </h2>
       <button type="button" class="x" disabled={busy} onclick={onclose} aria-label="Close">×</button>
     </div>
 
-    {#if markersOnly}
+    {#if abletonOnly}
+      {@render abletonPanel(true)}
+
+      <div class="section">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={keyInNames} disabled={busy} />
+          <span>Include detected musical key in locator, scene &amp; clip names (e.g. <code>chorus · Dm</code>)</span>
+        </label>
+      </div>
+
+      <div class="modal-foot">
+        <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" disabled={busy} onValueChange={onclose} />
+        <TextButton
+          labels={{ off: busy ? "Exporting…" : "Choose Folder & Export (.als)…", on: busy ? "Exporting…" : "Choose Folder & Export (.als)…" }}
+          appearance="primary"
+          disabled={busy || !canExportAbleton}
+          onValueChange={submitAbleton}
+        />
+      </div>
+    {:else if markersOnly}
       <p class="intro">Save a marker/cue file (including Rekordbox 7 XML) or inspect &amp; commit Song Structure Phrases to Rekordbox 7.</p>
       <div class="marker-grid">
         {#each ORDERED_FORMATS as fmt (fmt)}
@@ -376,6 +496,8 @@
         />
       </div>
     {:else}
+      {@render abletonPanel(false)}
+
       <div class="section">
         <div class="sec-title">Audio WAVs</div>
         <label class="check-row">
@@ -705,6 +827,43 @@
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+  .ableton-box {
+    border-color: var(--live-on);
+  }
+  .als-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .als-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--muted-text-color);
+  }
+  .als-field select {
+    background: var(--live-control);
+    color: var(--live-fg);
+    border: 1px solid var(--live-frame);
+    border-radius: 2px;
+    padding: 4px 6px;
+    font: inherit;
+    font-size: 11px;
+  }
+  .als-tracks {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .als-foot-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 2px;
+    font-size: 11px;
   }
   .modal-foot {
     display: flex;
