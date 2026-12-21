@@ -85,7 +85,11 @@ export interface PhrasePreviewItem {
   sourceLabel?: string;
 }
 
+export type RekordboxBackendEngine = "rbox-masterdb" | "anlz-scan";
+
 export interface RekordboxAnlzInspection {
+  engine: RekordboxBackendEngine;
+  rekordboxRunning: boolean;
   found: boolean;
   libraryFound: boolean;
   librarySource: RekordboxLibrarySource;
@@ -93,10 +97,11 @@ export interface RekordboxAnlzInspection {
   searchedDir: string;
   searchedDirs: string[];
   scannedTracks: number;
+  trackTitle: string | null;
   extPath: string | null;
   datPath: string | null;
   storedPath: string | null;
-  matchType: "full-path" | "filename" | null;
+  matchType: "masterdb-path" | "full-path" | "filename" | null;
   duplicateCandidates: number;
   hasRekordboxGrid: boolean;
   rekordboxBeatCount: number;
@@ -239,20 +244,13 @@ function xorPssiPayload(buf: Buffer, version: number, lenEntries: number): void 
   }
 }
 
-/** Parses a PSSI (Song Structure) tag, automatically handling both plaintext and XOR-masked forms. */
-export function parsePssiTag(tagRaw: Buffer): ParsedPssi {
-  if (tagRaw.length < 32 || tagRaw.toString("ascii", 0, 4) !== "PSSI") {
-    throw new Error("Invalid PSSI tag.");
-  }
-  const buf = Buffer.from(tagRaw);
-  const version = buf.readUInt16BE(12);
-  const lenEntryBytes = buf.readUInt16BE(14);
-  const lenEntries = buf.readUInt16BE(16);
-  const rawMood = buf.readUInt16BE(18);
-  const masked = rawMood < 1 || rawMood > 3;
-  if (masked) {
-    xorPssiPayload(buf, version, lenEntries);
-  }
+function decodePssiCandidate(buf: Buffer, lenEntryBytes: number, lenEntries: number): {
+  mood: number;
+  endBeat: number;
+  bank: number;
+  entries: PssiPhraseEntry[];
+  valid: boolean;
+} {
   const mood = buf.readUInt16BE(18);
   const endBeat = buf.readUInt16BE(26);
   const bank = buf.readUInt8(30);
@@ -269,7 +267,46 @@ export function parsePssiTag(tagRaw: Buffer): ParsedPssi {
       k3: buf.readUInt8(off + 19),
     });
   }
-  return { version, mood, endBeat, bank, masked, entries };
+  const valid =
+    mood >= 1 &&
+    mood <= 3 &&
+    entries.length === lenEntries &&
+    entries.every((e, i) => e.index === i + 1 && e.beat > 0 && e.beat <= endBeat && (i === 0 || entries[i - 1].beat < e.beat));
+  return { mood, endBeat, bank, entries, valid };
+}
+
+/** Parses a PSSI (Song Structure) tag, automatically handling both plaintext and XOR-masked forms. */
+export function parsePssiTag(tagRaw: Buffer): ParsedPssi {
+  if (tagRaw.length < 32 || tagRaw.toString("ascii", 0, 4) !== "PSSI") {
+    throw new Error("Invalid PSSI tag.");
+  }
+  const version = tagRaw.readUInt16BE(12);
+  const lenEntryBytes = tagRaw.readUInt16BE(14);
+  const lenEntries = tagRaw.readUInt16BE(16);
+
+  // Check plaintext first, then XOR-unmasked; validate full phrase structure (at some counts like 53,
+  // XOR-masked mood bytes can accidentally fall in 1..3).
+  const plainBuf = Buffer.from(tagRaw);
+  const plain = decodePssiCandidate(plainBuf, lenEntryBytes, lenEntries);
+  if (plain.valid) {
+    return { version, mood: plain.mood, endBeat: plain.endBeat, bank: plain.bank, masked: false, entries: plain.entries };
+  }
+
+  const unmaskedBuf = Buffer.from(tagRaw);
+  xorPssiPayload(unmaskedBuf, version, lenEntries);
+  const unmasked = decodePssiCandidate(unmaskedBuf, lenEntryBytes, lenEntries);
+  if (unmasked.valid || unmasked.mood >= 1 && unmasked.mood <= 3) {
+    return {
+      version,
+      mood: unmasked.mood,
+      endBeat: unmasked.endBeat,
+      bank: unmasked.bank,
+      masked: true,
+      entries: unmasked.entries,
+    };
+  }
+
+  return { version, mood: plain.mood, endBeat: plain.endBeat, bank: plain.bank, masked: false, entries: plain.entries };
 }
 
 /** Formats a Rekordbox PSSI mood + kind ID into Rekordbox's human-readable phrase label. */
@@ -675,35 +712,7 @@ export async function discoverRekordboxAnlzRoots(opts?: {
   const pioneerAppDir = getPioneerAppDir(opts?.pioneerAppDir);
 
   if (pioneerAppDir) {
-    // 1. Check rekordboxAgent/storage/options.json (Rekordbox 6 & 7 primary config)
-    const optionsPath = join(pioneerAppDir, "rekordboxAgent", "storage", "options.json");
-    if (existsSync(optionsPath)) {
-      try {
-        const raw = await readFile(optionsPath, "utf8");
-        const parsed = parseRekordboxOptionsJson(raw);
-        if (parsed.dbPath) {
-          masterDbPath = parsed.dbPath;
-        }
-        const optCandidates: string[] = [];
-        if (parsed.analysisDataRootPath) {
-          optCandidates.push(join(parsed.analysisDataRootPath, "PIONEER", "USBANLZ"));
-          optCandidates.push(join(parsed.analysisDataRootPath, "USBANLZ"));
-        }
-        if (parsed.dbPath) {
-          const dbDir = dirname(parsed.dbPath);
-          optCandidates.push(join(dbDir, "share", "PIONEER", "USBANLZ"));
-          optCandidates.push(join(dbDir, "PIONEER", "USBANLZ"));
-        }
-        for (const c of optCandidates) addCandidate(c);
-        if (optCandidates.some((c) => existsSync(c))) {
-          source = "options.json";
-        }
-      } catch {
-        // Ignore unreadable options.json and fall back
-      }
-    }
-
-    // 2. Check rekordbox6/rekordbox3.settings (and rekordbox7/rekordbox3.settings if present)
+    // 1. Check rekordbox3.settings first (masterDbDirectory takes precedence over options.json after a library move)
     for (const folder of ["rekordbox7", "rekordbox6"]) {
       const settingsPath = join(pioneerAppDir, folder, "rekordbox3.settings");
       if (!existsSync(settingsPath)) continue;
@@ -726,6 +735,34 @@ export async function discoverRekordboxAnlzRoots(opts?: {
         }
       } catch {
         // Ignore unreadable settings file
+      }
+    }
+
+    // 2. Check rekordboxAgent/storage/options.json (Rekordbox 6 & 7 agent config)
+    const optionsPath = join(pioneerAppDir, "rekordboxAgent", "storage", "options.json");
+    if (existsSync(optionsPath)) {
+      try {
+        const raw = await readFile(optionsPath, "utf8");
+        const parsed = parseRekordboxOptionsJson(raw);
+        if (!masterDbPath && parsed.dbPath) {
+          masterDbPath = parsed.dbPath;
+        }
+        const optCandidates: string[] = [];
+        if (parsed.analysisDataRootPath) {
+          optCandidates.push(join(parsed.analysisDataRootPath, "PIONEER", "USBANLZ"));
+          optCandidates.push(join(parsed.analysisDataRootPath, "USBANLZ"));
+        }
+        if (parsed.dbPath) {
+          const dbDir = dirname(parsed.dbPath);
+          optCandidates.push(join(dbDir, "share", "PIONEER", "USBANLZ"));
+          optCandidates.push(join(dbDir, "PIONEER", "USBANLZ"));
+        }
+        for (const c of optCandidates) addCandidate(c);
+        if (source === "none" && optCandidates.some((c) => existsSync(c))) {
+          source = "options.json";
+        }
+      } catch {
+        // Ignore unreadable options.json and fall back
       }
     }
 
@@ -960,6 +997,7 @@ export async function inspectRekordboxTrack(opts: {
   mood?: RekordboxMood;
   customRoot?: string | null;
   pioneerAppDir?: string | null;
+  rekordboxRunning?: boolean;
 }): Promise<RekordboxAnlzInspection> {
   const plannedMoodNum: RekordboxMood = opts.mood === 1 ? 1 : 2;
   const plannedMood: "high" | "mid" = plannedMoodNum === 1 ? "high" : "mid";
@@ -976,6 +1014,8 @@ export async function inspectRekordboxTrack(opts: {
 
   const searchedDir = discovered.existingDirs[0] ?? discovered.candidateDirs[0] ?? "";
   const baseResult: RekordboxAnlzInspection = {
+    engine: "anlz-scan",
+    rekordboxRunning: opts.rekordboxRunning ?? false,
     found: false,
     libraryFound: discovered.existingDirs.length > 0,
     librarySource: discovered.source,
@@ -983,6 +1023,7 @@ export async function inspectRekordboxTrack(opts: {
     searchedDir,
     searchedDirs: discovered.candidateDirs,
     scannedTracks: scan.scannedTracks,
+    trackTitle: null,
     extPath: null,
     datPath: null,
     storedPath: null,

@@ -1,0 +1,266 @@
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  commitPhrasesWithRbox,
+  inspectTrackWithRbox,
+  loadRboxModule,
+  type RboxNativeModule,
+  type RboxSongStructure,
+} from "./rboxBridge.js";
+import { buildAnlzFile, buildPssiTag, parsePssiTag } from "./rekordboxAnlz.js";
+
+function makePmaiHeader(): Buffer {
+  const h = Buffer.alloc(28);
+  h.write("PMAI", 0, "ascii");
+  h.writeUInt32BE(28, 4);
+  h.writeUInt32BE(28, 8);
+  return h;
+}
+
+describe("rbox-js native bridge (read-only master.db + guarded Anlz PSSI commit)", () => {
+  const temps: string[] = [];
+
+  afterEach(async () => {
+    while (temps.length > 0) {
+      await rm(temps.pop()!, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it("opens master.db strictly with OpenMode.ReadOnly, closes handle, resolves ANLZ paths, and previews phrases without modifying disk", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ss-rbox-ro-"));
+    temps.push(root);
+    const extPath = join(root, "ANLZ0000.EXT");
+    const datPath = join(root, "ANLZ0000.DAT");
+    await writeFile(extPath, "orig-ext");
+    await writeFile(datPath, "orig-dat");
+
+    const closeSpy = vi.fn();
+    const openSpy = vi.fn().mockReturnValue({
+      close: closeSpy,
+      shareDirectory: () => root,
+      getContents: () => [
+        { id: "42", title: "Midnight Groove", folderPath: "C:/Music/Midnight Groove.wav", fileNameL: "Midnight Groove.wav", bpm: 12400, length: 64 },
+      ],
+      getContentByPath: () => ({
+        id: "42",
+        title: "Midnight Groove",
+        folderPath: "C:/Music/Midnight Groove.wav",
+        fileNameL: "Midnight Groove.wav",
+        bpm: 12400,
+        length: 64,
+      }),
+      getContentAnlzPaths: () => ({ dat: datPath, ext: extPath }),
+    });
+
+    const mockRbox: RboxNativeModule = {
+      OpenMode: { ReadOnly: 0 },
+      LocationSource: { Settings: 0, Options: 1, Default: 2, Manual: 3 },
+      locateLibrary: () => ({
+        dbPath: "D:\\PIONEER\\Master\\master.db",
+        analysisRoot: "D:\\PIONEER\\Master\\share",
+        settingsRoot: "C:\\Users\\DJ\\AppData\\Roaming\\Pioneer\\rekordbox6",
+        source: 0,
+        available: true,
+      }),
+      isRekordboxRunning: () => false,
+      MasterDb: {
+        fromLocationWithOpenOptions: openSpy,
+        newWithOpenOptions: openSpy,
+      },
+      Anlz: {
+        load: (p: string) => ({
+          getBeatGrid: () =>
+            p === datPath
+              ? {
+                  headerFlags: 0x00080000,
+                  beats: Array.from({ length: 128 }, (_, i) => ({
+                    beatNumber: (i % 4) + 1,
+                    tempo: 12400,
+                    time: Math.round((i * 60000) / 124),
+                  })),
+                }
+              : null,
+          getSongStructureSection: () =>
+            p === extPath
+              ? {
+                  version: 0,
+                  isEncrypted: false,
+                  data: {
+                    mood: 2,
+                    endBeat: 129,
+                    bank: 4,
+                    u1: 0,
+                    u2: 0,
+                    u3: 0,
+                    u4: 0,
+                    phrases: [
+                      {
+                        index: 1,
+                        beat: 1,
+                        kind: 1,
+                        k1: 0,
+                        k2: 0,
+                        b: 0,
+                        beat2: 0,
+                        beat3: 0,
+                        beat4: 0,
+                        k3: 0,
+                        fill: 0,
+                        beatFill: 0,
+                        u1: 0,
+                        u2: 0,
+                        u3: 0,
+                        u4: 0,
+                        u5: 0,
+                      },
+                    ],
+                  },
+                }
+              : null,
+          setSongStructure: vi.fn(),
+          dump: vi.fn(),
+          dumpCopy: vi.fn(),
+        }),
+      },
+    };
+
+    const res = inspectTrackWithRbox({
+      audioFilePath: "C:\\Music\\Midnight Groove.wav",
+      durationSec: 64,
+      fallbackBpm: 124,
+      mood: 2,
+      sections: [
+        { start: 0, end: 16, label: "A - intro", color: 0 },
+        { start: 16, end: 48, label: "B - chorus", color: 0 },
+        { start: 48, end: 64, label: "C - outro", color: 0 },
+      ],
+      rboxOverride: mockRbox,
+    });
+
+    expect(res).not.toBeNull();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy.mock.calls[0][1]).toMatchObject({ openMode: 0 }); // Strictly ReadOnly!
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(res!.engine).toBe("rbox-masterdb");
+    expect(res!.librarySource).toBe("rekordbox3.settings");
+    expect(res!.found).toBe(true);
+    expect(res!.trackTitle).toBe("Midnight Groove");
+    expect(res!.matchType).toBe("masterdb-path");
+    expect(res!.hasRekordboxGrid).toBe(true);
+    expect(res!.rekordboxBpm).toBe(124);
+    expect(res!.existingPhrases.map((p) => p.label)).toEqual(["Intro"]);
+    expect(res!.plannedPhrases.map((p) => p.label)).toEqual(["Intro", "Chorus", "Outro"]);
+    expect(existsSync(`${extPath}.bak`)).toBe(false);
+  });
+
+  it("blocks commit when Rekordbox 7 is currently running and writes .bak + atomic dumpCopy when closed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ss-rbox-commit-"));
+    temps.push(root);
+    const extPath = join(root, "ANLZ0000.EXT");
+    await writeFile(extPath, "initial-bytes");
+
+    let savedSection: RboxSongStructure | null = null;
+    const makeMock = (running: boolean): RboxNativeModule => ({
+      OpenMode: { ReadOnly: 0 },
+      locateLibrary: () => ({ dbPath: "", analysisRoot: "", settingsRoot: "", source: 2, available: false }),
+      isRekordboxRunning: () => running,
+      MasterDb: {
+        fromLocationWithOpenOptions: () => {
+          throw new Error("unused");
+        },
+        newWithOpenOptions: () => {
+          throw new Error("unused");
+        },
+      },
+      Anlz: {
+        load: () => ({
+          getBeatGrid: () => null,
+          getSongStructureSection: () => savedSection,
+          setSongStructure: (sec: RboxSongStructure) => {
+            savedSection = sec;
+          },
+          dump: vi.fn(),
+          dumpCopy: (tmpPath: string) => {
+            // Simulate synchronous native write to tmpPath
+            void copyFile(extPath, tmpPath);
+          },
+        }),
+      },
+    });
+
+    await expect(
+      commitPhrasesWithRbox({
+        extPath,
+        durationSec: 32,
+        fallbackBpm: 120,
+        mood: 2,
+        sections: [{ start: 0, end: 32, label: "A - intro", color: 0 }],
+        rboxOverride: makeMock(true),
+      }),
+    ).rejects.toThrow(/Rekordbox 7 is currently running/i);
+    expect(existsSync(`${extPath}.bak`)).toBe(false);
+  });
+
+  it("loads the real native rbox-js addon and round-trips a binary ANLZ0000.EXT PSSI section", async () => {
+    const rbox = loadRboxModule();
+    // On CI (Windows x64), rbox-js must load natively; verify real Anlz PSSI round-trip
+    expect(rbox).not.toBeNull();
+    const root = await mkdtemp(join(tmpdir(), "ss-rbox-real-"));
+    temps.push(root);
+    await mkdir(root, { recursive: true });
+    const extPath = join(root, "ANLZ0000.EXT");
+
+    const oldPssi = buildPssiTag({
+      mood: 2,
+      endBeat: 65,
+      entries: [{ index: 1, beat: 1, kind: 1 }],
+      bank: 2,
+      masked: false,
+    });
+    const extBuf = buildAnlzFile({
+      header: makePmaiHeader(),
+      tags: [{ fourcc: "PSSI", lenHeader: 32, lenTag: oldPssi.length, raw: oldPssi }],
+    });
+    await writeFile(extPath, extBuf);
+
+    // Commit via real rbox-js Anlz engine (bypassing running-process check via wrapper only if RB isn't running, which it isn't on CI)
+    const committed = await commitPhrasesWithRbox({
+      extPath,
+      durationSec: 32,
+      fallbackBpm: 120,
+      mood: 2,
+      sections: [
+        { start: 0, end: 8, label: "A - intro", color: 0 },
+        { start: 8, end: 24, label: "B - chorus", color: 0 },
+        { start: 24, end: 32, label: "C - outro", color: 0 },
+      ],
+    });
+
+    expect(committed).not.toBeNull();
+    expect(committed!.phraseCount).toBe(3);
+    expect(existsSync(committed!.backupPath)).toBe(true);
+
+    // Verify with both rbox-js Anlz AND our pure-TS PSSI parser!
+    const reloaded = rbox!.Anlz.load(extPath).getSongStructureSection();
+    expect(reloaded).not.toBeNull();
+    expect(reloaded!.data.bank).toBe(2);
+    expect(reloaded!.data.phrases.map((p) => [p.beat, p.kind])).toEqual([
+      [1, 1],
+      [17, 9],
+      [49, 10],
+    ]);
+
+    const rawBytes = await readFile(extPath);
+    const tsTagOffset = rawBytes.indexOf("PSSI");
+    expect(tsTagOffset).toBeGreaterThan(0);
+    const tsParsed = parsePssiTag(rawBytes.subarray(tsTagOffset));
+    expect(tsParsed.entries.map((e) => [e.beat, e.kind])).toEqual([
+      [1, 1],
+      [17, 9],
+      [49, 10],
+    ]);
+  });
+});

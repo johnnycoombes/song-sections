@@ -26,7 +26,11 @@ export interface RekordboxPhrasePreviewItem {
   sourceLabel?: string;
 }
 
+export type RekordboxBackendEngine = "rbox-masterdb" | "anlz-scan";
+
 export interface RekordboxAnlzStatus {
+  engine: RekordboxBackendEngine;
+  rekordboxRunning: boolean;
   found: boolean;
   libraryFound: boolean;
   librarySource: RekordboxLibrarySource;
@@ -34,10 +38,11 @@ export interface RekordboxAnlzStatus {
   searchedDir: string;
   searchedDirs: string[];
   scannedTracks: number;
+  trackTitle: string | null;
   extPath: string | null;
   datPath: string | null;
   storedPath: string | null;
-  matchType: "full-path" | "filename" | null;
+  matchType: "masterdb-path" | "full-path" | "filename" | null;
   duplicateCandidates: number;
   hasRekordboxGrid: boolean;
   rekordboxBeatCount: number;

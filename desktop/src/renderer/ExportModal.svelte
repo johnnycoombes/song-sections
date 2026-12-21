@@ -183,46 +183,68 @@
     <div class="rb-head">
       <span class="sec-title">Rekordbox 7 Song Structure (Phrase Bar · PSSI)</span>
       <div class="rb-badges">
-        <span class="rb-pill ro" title="Inspection is strictly read-only until you confirm commit">Read-Only</span>
+        <span class="rb-pill ro" title="Inspection is strictly read-only until you confirm commit">
+          {rbStatus?.engine === "rbox-masterdb" ? "master.db · Read-Only" : "Read-Only"}
+        </span>
         {#if rbScanning}
           <span class="rb-pill">Scanning…</span>
         {:else if rbStatus?.found}
           <span class="rb-pill ok">Track Matched</span>
         {:else if rbStatus?.libraryFound}
-          <span class="rb-pill warn">DB Found · Track Missing</span>
+          <span class="rb-pill warn">{rbStatus.trackTitle ? "Not Analyzed in RB" : "DB Found · Track Missing"}</span>
         {:else}
           <span class="rb-pill warn">DB Not Found</span>
         {/if}
       </div>
     </div>
 
+    {#if rbStatus?.rekordboxRunning}
+      <div class="rb-running-warn">
+        <strong>Rekordbox 7 is currently running.</strong> Close Rekordbox 7 and click <strong>Refresh</strong> before committing Phrase Bar changes.
+      </div>
+    {/if}
+
     {#if rbStatus}
       <div class="rb-meta">
         {#if rbStatus.libraryFound}
           <div class="rb-line" title={rbStatus.searchedDir}>
-            <span class="rb-k">Library ({sourceLabel(rbStatus.librarySource)}):</span>
+            <span class="rb-k">
+              {rbStatus.engine === "rbox-masterdb" ? "Database" : "Library"} ({sourceLabel(rbStatus.librarySource)}):
+            </span>
             <code class="rb-path">{rbStatus.searchedDir}</code>
-            <span class="rb-dim">({rbStatus.scannedTracks} tracks scanned)</span>
+            <span class="rb-dim">
+              ({rbStatus.scannedTracks} {rbStatus.engine === "rbox-masterdb" ? "tracks in master.db" : "tracks scanned"})
+            </span>
           </div>
         {:else}
           <div class="rb-line" title={rbStatus.searchedDirs.join("\n")}>
-            <span class="rb-k">No Rekordbox <code>USBANLZ</code> folder found.</span>
+            <span class="rb-k">Rekordbox 7 library not available.</span>
             {#if rbStatus.searchedDir}
               <span class="rb-dim">Checked <code>{rbStatus.searchedDir}</code></span>
             {/if}
           </div>
           <p class="rb-desc">
-            Click <strong>Browse Folder…</strong> to pick your Rekordbox database folder (e.g. <code>PIONEER\Master</code>, <code>share</code>, or <code>USBANLZ</code>).
+            Click <strong>Browse Folder…</strong> to pick your Rekordbox database folder (e.g. <code>PIONEER\Master</code>, <code>rekordbox</code>, or <code>USBANLZ</code>).
           </p>
         {/if}
 
         {#if rbStatus.found && rbStatus.extPath}
           <div class="rb-preview">
+            {#if rbStatus.trackTitle}
+              <div class="rb-line">
+                <span class="rb-k">Rekordbox Track:</span>
+                <span>{rbStatus.trackTitle}</span>
+              </div>
+            {/if}
             <div class="rb-line" title={rbStatus.extPath}>
               <span class="rb-k">ANLZ file:</span>
               <code>{shortAnlzPath(rbStatus.extPath)}</code>
               <span class="rb-dim">
-                ({rbStatus.matchType === "filename" ? "Rekordbox 7 filename match" : "exact path match"}{#if rbStatus.duplicateCandidates > 1}, disambiguated from {rbStatus.duplicateCandidates} same-named tracks{/if})
+                ({rbStatus.matchType === "masterdb-path"
+                  ? "master.db exact match"
+                  : rbStatus.matchType === "filename"
+                    ? "filename match"
+                    : "exact path match"}{#if rbStatus.duplicateCandidates > 1}, disambiguated from {rbStatus.duplicateCandidates} same-named tracks{/if})
               </span>
             </div>
             <div class="rb-line">
@@ -246,13 +268,17 @@
           </div>
         {:else if rbStatus.libraryFound}
           <p class="rb-desc">
-            This audio file wasn’t found among the {rbStatus.scannedTracks} analyzed tracks in Rekordbox. Import and analyze it in Rekordbox 7 first, or browse to a different library/USB drive.
+            {#if rbStatus.trackTitle}
+              Found <strong>{rbStatus.trackTitle}</strong> in <code>master.db</code>, but its <code>ANLZ0000.EXT</code> file does not exist yet. Run Track Analysis in Rekordbox 7 first.
+            {:else}
+              This audio file wasn’t found among the {rbStatus.scannedTracks} tracks in Rekordbox. Import and analyze it in Rekordbox 7 first, or browse to a different library/USB drive.
+            {/if}
           </p>
         {/if}
       </div>
     {:else if !rbScanning}
       <p class="rb-desc">
-        Inspects your local Rekordbox 7 library read-only and previews Phrase Bar updates before writing anything to disk.
+        Inspects your local Rekordbox 7 library strictly read-only and previews Phrase Bar updates before writing anything to disk.
       </p>
     {/if}
 
@@ -266,6 +292,12 @@
       </label>
       <div class="rb-actions">
         <TextButton
+          labels={{ off: "Refresh", on: "Refresh" }}
+          appearance="subtle"
+          disabled={busy || rbScanning}
+          onValueChange={() => void scanRekordbox(rbMood, rbCustomRoot)}
+        />
+        <TextButton
           labels={{ off: "Browse Folder…", on: "Browse Folder…" }}
           appearance="subtle"
           disabled={busy || rbScanning}
@@ -275,7 +307,7 @@
           <TextButton
             labels={{ off: "Commit Phrases…", on: "Commit Phrases…" }}
             appearance={markersOnly ? "primary" : "subtle"}
-            disabled={busy || rbScanning || !rbStatus?.found}
+            disabled={busy || rbScanning || !rbStatus?.found || Boolean(rbStatus?.rekordboxRunning)}
             onValueChange={() => (rbConfirmCommit = true)}
           />
         {/if}
@@ -286,7 +318,7 @@
       <div class="rb-confirm">
         <p class="rb-confirm-text">
           <strong>Confirm write to Rekordbox 7:</strong> Commit {rbStatus.plannedPhrases.length} {rbMood === "high" ? "High" : "Mid"} phrases to
-          <code>{shortAnlzPath(rbStatus.extPath)}</code>? A <code>.bak</code> backup is saved first. Close Rekordbox 7 before committing.
+          <code>{shortAnlzPath(rbStatus.extPath)}</code>? A <code>.bak</code> backup is saved first.
         </p>
         <div class="rb-confirm-actions">
           <TextButton
@@ -298,7 +330,7 @@
           <TextButton
             labels={{ off: busy ? "Committing…" : "Confirm & Commit", on: busy ? "Committing…" : "Confirm & Commit" }}
             appearance="primary"
-            disabled={busy}
+            disabled={busy || Boolean(rbStatus.rekordboxRunning)}
             onValueChange={() => void confirmCommitPhrases()}
           />
         </div>
@@ -574,6 +606,15 @@
   .rb-pill.warn {
     border-color: #c88a2e;
     color: var(--live-fg);
+  }
+  .rb-running-warn {
+    padding: 6px 8px;
+    border-radius: 2px;
+    border: 1px solid #c88a2e;
+    background: rgba(200, 138, 46, 0.14);
+    color: var(--live-fg);
+    font-size: 11px;
+    line-height: 1.4;
   }
   .rb-meta {
     display: flex;

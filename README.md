@@ -54,7 +54,7 @@ Click **Export…** (`Ctrl+E`) to export any combination in one batch into a `<S
   - **Audacity Labels** (`.audacity.txt`) — tab-separated region labels importable directly into Audacity.
   - **REAPER Regions** (`.reaper.csv`) — Region/Marker Manager CSV with region IDs and colors.
   - **CUE Sheet** (`.cue`) — standard audio CUE sheet with track indices.
-- **Direct Rekordbox 7 Song Structure (Phrase Bar · PSSI)** — in the Export / Export Markers dialog, write Song Sections directly into a track's local Rekordbox `ANLZ0000.EXT` file (`%APPDATA%\Pioneer\rekordbox\share\PIONEER\USBANLZ\`, or browse to an external drive's `USBANLZ` folder) aligned to Rekordbox's own `PQTZ` beatgrid, with Mid (`Intro / Verse 1–6 / Bridge / Chorus / Outro`) or High/Club (`Intro / Up / Down / Chorus / Outro`) phrase moods and an automatic `.bak` backup. *(Close Rekordbox 7 before writing, then reopen to see the updated Phrase Bar.)*
+- **Direct Rekordbox 7 Song Structure (Phrase Bar · PSSI)** — in the Export / Export Markers dialog, inspects your local Rekordbox 6/7 `master.db` **strictly read-only** via `rbox-js` (with a `USBANLZ` fallback for standalone USB exports) to locate the track's exact `ANLZ0000.EXT` and `PQTZ` beatgrid, previews existing vs. planned Mid (`Intro / Verse 1–6 / Bridge / Chorus / Outro`) or High/Club (`Intro / Up / Down / Chorus / Outro`) phrases, guards against writing while Rekordbox is open, and only modifies `ANLZ0000.EXT` (with an automatic `.bak` backup) once you explicitly confirm **Commit**. *(Close Rekordbox 7 before committing, then reopen to see the updated Phrase Bar.)*
 
 You can also **right-click** any section band or stem pattern cell for one-click exports:
 - **Export this section / slice as WAV…**
@@ -121,4 +121,4 @@ This repository is forked from [SurrealMachines/song-sections](https://github.co
 
 ## License
 
-Song Sections is MIT-licensed: see [LICENSE](LICENSE). It builds on allin1 (MIT), HT Demucs (MIT code), madmom, Meyda, fft.js, ONNX Runtime, Electron, and FFmpeg; third-party notices are in [licenses/](licenses/) and ship in the packaged app. Model weights are not included in this repository and are downloaded from Hugging Face on user consent under their respective licenses.
+The core Song Sections codebase (forked from `SurrealMachines/song-sections`) is MIT-licensed: see [LICENSE](LICENSE). The standalone Windows desktop build in `desktop/` bundles [`rbox-js`](https://github.com/dylanljones/rbox) (`GPL-3.0-only`, see [licenses/rbox-GPL-3.0.txt](licenses/rbox-GPL-3.0.txt)), so distributed standalone builds that include `rbox-js` are licensed under **GPL-3.0-only**. It also builds on allin1 (MIT), HT Demucs (MIT code), madmom, Meyda, fft.js, ONNX Runtime, Electron, and FFmpeg; third-party notices are in [licenses/](licenses/) and ship in the packaged app. Model weights are not included in this repository and are downloaded from Hugging Face on user consent under their respective licenses.

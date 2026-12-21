@@ -41,7 +41,7 @@ await esbuild.build({
   format: "cjs",
   platform: "node",
   nodePaths: [nodeModules],
-  external: ["electron", "ffmpeg-static"],
+  external: ["electron", "ffmpeg-static", "rbox-js"],
   sourcesContent: false,
   logLevel: "info",
   minify: production,
@@ -64,7 +64,7 @@ await esbuild.build({
   sourcemap: !production,
 });
 
-// Pass 3a: Stage CPU-only ONNX Runtime native binaries into desktop/native/ (shipped in resources/native).
+// Pass 3a: Stage CPU-only ONNX Runtime and rbox-js native binaries into desktop/native/ (shipped in resources/native).
 const targetArg = process.argv.find((a) => a.startsWith("--ort-target="))?.slice("--ort-target=".length);
 const ortTargets = (targetArg ?? `${process.platform}-${process.arch}`).split(",");
 const binDirs = ortTargets.map((t) => {
@@ -90,6 +90,15 @@ for (const pkg of ["onnxruntime-node", "onnxruntime-common"]) {
 }
 for (const binDir of binDirs) {
   copyFiltered(path.join(nodeModules, "onnxruntime-node", binDir), path.join(nativeModules, "onnxruntime-node", binDir));
+}
+// Stage rbox-js and its prebuilt platform NAPI-RS addon (e.g. @dylanljones/rbox-js-win32-x64-msvc)
+const rboxSrc = path.join(nodeModules, "rbox-js");
+if (fs.existsSync(rboxSrc)) {
+  fs.cpSync(rboxSrc, path.join(nativeModules, "rbox-js"), { recursive: true });
+}
+const dylanScope = path.join(nodeModules, "@dylanljones");
+if (fs.existsSync(dylanScope)) {
+  fs.cpSync(dylanScope, path.join(nativeModules, "@dylanljones"), { recursive: true });
 }
 fs.writeFileSync(path.join(staging, "package.json"), '{"private":true}\n');
 fs.rmSync("native", { recursive: true, force: true });
