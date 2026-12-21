@@ -163,6 +163,18 @@ export interface StandaloneExportSnapshot {
   prefs?: StructurePrefs;
 }
 
+export type AbletonLayout = "both" | "arrangement" | "session";
+export type AbletonVersion = "live12" | "live11";
+
+export interface AbletonExportOptions {
+  snapshot: StandaloneExportSnapshot;
+  layout: AbletonLayout;
+  includeMix: boolean;
+  includeStems: boolean;
+  liveVersion: AbletonVersion;
+  keyInNames: boolean;
+}
+
 export interface BatchExportOptions {
   snapshot: StandaloneExportSnapshot;
   exportMixSlices: boolean;
@@ -233,6 +245,7 @@ export interface DesktopApi {
   downloadModels(): Promise<ModelsStatus>;
   quickExport(req: QuickExportRequest): Promise<ExportResult>;
   batchExport(opts: BatchExportOptions): Promise<ExportResult>;
+  exportAbletonProject(opts: AbletonExportOptions): Promise<ExportResult>;
   exportMarkers(snapshot: StandaloneExportSnapshot, format: MarkerFormat | "all"): Promise<ExportResult>;
   findRekordboxAnlz(
     snapshot: StandaloneExportSnapshot,
@@ -254,7 +267,9 @@ export interface DesktopApi {
   onProgress(cb: (p: ProgressEvent | null) => void): () => void;
   onError(cb: (message: string) => void): () => void;
   onOpenFileRequest(cb: (filePath: string) => void): () => void;
-  onMenuAction(cb: (action: "open" | "export" | "export-markers" | "settings" | "rekordbox-library") => void): () => void;
+  onMenuAction(
+    cb: (action: "open" | "export" | "export-markers" | "export-ableton" | "settings" | "rekordbox-library") => void,
+  ): () => void;
   /** Invoked by main process if FFmpeg is unavailable and Web Audio fallback decoding is requested. */
   onDecodeRequest(cb: (req: { uploadUrl: string; fileUrl: string }) => void): () => void;
   notifyDecodeComplete(uploadId: string, error?: string): void;

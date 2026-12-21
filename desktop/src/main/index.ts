@@ -17,10 +17,12 @@ import {
   exportSingleSlice,
   exportSourceSlices,
 } from "../export/audio.js";
+import { exportAbletonLiveProject } from "../export/abletonAls.js";
 import { MARKER_FORMAT_META, type MarkerExportInput } from "../export/markers.js";
 import { safeFileName, sureKeyShort } from "../export/naming.js";
 import {
   ALL_MARKER_FORMATS,
+  type AbletonExportOptions,
   type AppInitState,
   type BatchExportOptions,
   type ExportResult,
@@ -177,6 +179,11 @@ function buildAppMenu(getCacheDir: () => string): void {
           label: "Export Slices / Stems / Markers…",
           accelerator: "CmdOrCtrl+E",
           click: () => mainWindow?.webContents.send("menu:action", "export"),
+        },
+        {
+          label: "Export Ableton Live Set (.als)…",
+          accelerator: "CmdOrCtrl+Shift+A",
+          click: () => mainWindow?.webContents.send("menu:action", "export-ableton"),
         },
         {
           label: "Export Markers…",
@@ -549,6 +556,45 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
       isDirectory: true,
       fileCount: bundle.files.length,
       summary: `Exported ${bundle.files.length} ${bundle.files.length === 1 ? "file" : "files"}`,
+    };
+  });
+
+  ipcMain.handle("export:ableton", async (_e, opts: AbletonExportOptions): Promise<ExportResult> => {
+    const ctx = session?.getExportContext();
+    if (!ctx || !mainWindow) throw new Error("No audio file is currently open.");
+    await session!.savePreferences(ctx.mode, opts.snapshot.prefs, opts.keyInNames);
+
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Choose Parent Folder for Ableton Live Project",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { cancelled: true, outputPath: "", isDirectory: false, fileCount: 0, summary: "" };
+    }
+
+    const res = await exportAbletonLiveProject(
+      ctx,
+      {
+        sections: opts.snapshot.sections,
+        layout: opts.layout,
+        includeMix: opts.includeMix,
+        includeStems: opts.includeStems,
+        liveVersion: opts.liveVersion,
+        keyInNames: opts.keyInNames,
+      },
+      picked.filePaths[0],
+    );
+
+    const parts: string[] = [`${res.trackCount} ${res.trackCount === 1 ? "track" : "tracks"}`];
+    if (res.locatorCount > 0) parts.push(`${res.locatorCount} locators`);
+    if (res.sceneCount > 0) parts.push(`${res.sceneCount} scenes`);
+    const verLabel = opts.liveVersion === "live12" ? "Live 12" : "Live 11+";
+
+    return {
+      outputPath: res.alsPath,
+      isDirectory: false,
+      fileCount: res.sampleFiles.length + 1,
+      summary: `Exported Ableton ${verLabel} project "${basename(res.alsPath)}" (${parts.join(", ")})`,
     };
   });
 
