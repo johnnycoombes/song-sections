@@ -217,12 +217,9 @@ export function buildConstantGrid(params: {
   const unit: LatticeUnit = params.unit === 11025 ? 11025 : 44100;
   const offset = ((Math.round(params.downbeat_offset) % bpb) + bpb) % bpb;
 
-  let phase = params.phase % period;
-  if (phase < 0) phase += period;
-
   const beatsToDownbeat = ((-offset % bpb) + bpb) % bpb;
   const barPeriod = period * bpb;
-  let downbeatPhase = (phase + beatsToDownbeat * period) % barPeriod;
+  let downbeatPhase = (params.phase + beatsToDownbeat * period) % barPeriod;
   if (downbeatPhase < 0) downbeatPhase += barPeriod;
 
   const duration = Math.max(0.1, params.duration);
