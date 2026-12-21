@@ -439,7 +439,7 @@
               onValueChange={() => (rekordboxBrowserOpen = true)}
             />
           </div>
-          <div class="formats">WAV · AIFF · MP3 · FLAC · OGG · Opus · M4A · AAC</div>
+          <div class="formats">WAV · AIF · AIFF · AIFC · MP3 · FLAC · OGG · Opus · M4A · AAC · WMA · WebM · MP4</div>
 
           {#if models && !models.installed && models.supported}
             <div class="model-banner">

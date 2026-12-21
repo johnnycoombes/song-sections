@@ -21,7 +21,7 @@ Prebuilt Windows x64 binaries are built automatically via GitHub Actions:
 
 ### Open Any Audio File
 - Drag and drop an audio file onto the window, click **Open Audio File…** (`Ctrl+O`), pick from **Recent Files**, or open a file directly with `Song Sections.exe` via Windows file associations.
-- **Supported formats:** `WAV` and `AIFF` are read natively; `MP3`, `FLAC`, `OGG`, `Opus`, `M4A`, `AAC`, `WMA`, and `WebM` are decoded automatically in-app via bundled FFmpeg (with a Web Audio API fallback).
+- **Supported formats:** `WAV`, `AIF`, `AIFF`, and `AIFC` are read natively when they contain uncompressed PCM; `MP3`, `FLAC`, `OGG`, `Opus`, `M4A`, `AAC`, `WMA`, `WebM`, and `MP4` are decoded automatically in-app via bundled FFmpeg (with a Web Audio API fallback).
 
 ### Two Analysis Modes
 - **Cue points** (fast DSP novelty analysis, engine `cue-dsp-1`): runs in seconds completely offline. Adjust the **Granularity** slider for fewer or more sections, drag/nudge/add/delete boundaries, color sections, and audition playback immediately.
@@ -29,7 +29,7 @@ Prebuilt Windows x64 binaries are built automatically via GitHub Actions:
   - Separates the song into 4 stems (`drums`, `bass`, `vocals`, `other`) using **HT Demucs** via CPU ONNX Runtime (`win32-x64`).
   - Finds beats, downbeats, BPM, section boundaries, and functional section names (for example `A′ - chorus`, `B - verse`) using an 8-fold **allin1** ensemble.
   - Builds interactive per-stem **Pattern lanes** (`1`, `1′`, `2`, and rests) with individual stem cell auditioning and a **Patterns** slider.
-  - Automatically starts in the background while you review Cue points (once models are installed and the track is under 8 minutes), and caches all analyses, keys, patterns, and kept stems in `%APPDATA%\Song Sections\` so reopening a song is instant.
+  - Automatically starts in the background while you review Cue points (once models are installed and the track is at most 476 seconds / 7 min 56 s — `STRUCTURE_WARN_SEC`, the length whose Structure estimate is 3 minutes). Longer tracks can still run Structure on demand, up to 30 minutes (`STRUCTURE_MAX_SEC`). Analyses, keys, patterns, and kept stems are cached in `%APPDATA%\Song Sections\` so reopening a song is instant.
 
 ### Musical Key Detection
 - Detects the overall musical key of the song and the key of every section (using the harmonic `bass + other + vocals` stems in Structure mode when available, or the mix in Cue mode).
@@ -131,4 +131,4 @@ If this app is useful to you, you can support its development on Ko-fi: [ko-fi.c
 
 ## License
 
-The core Song Sections codebase (forked from `SurrealMachines/song-sections`) is MIT-licensed: see [LICENSE](LICENSE). The standalone Windows desktop build in `desktop/` bundles [`rbox-js`](https://github.com/dylanljones/rbox) (`GPL-3.0-only`, see [licenses/rbox-GPL-3.0.txt](licenses/rbox-GPL-3.0.txt)), so distributed standalone builds that include `rbox-js` are licensed under **GPL-3.0-only**. It also builds on allin1 (MIT), HT Demucs (MIT code), madmom, Meyda, fft.js, ONNX Runtime, Electron, and FFmpeg; third-party notices are in [licenses/](licenses/) and ship in the packaged app. Model weights are not included in this repository and are downloaded from Hugging Face on user consent under their respective licenses.
+The core Song Sections codebase (forked from `SurrealMachines/song-sections`) is MIT-licensed: see [LICENSE](LICENSE) (Copyright (c) 2026 Matt Jackson - Surreal Machines). The standalone Windows desktop build in `desktop/` bundles [`rbox-js`](https://github.com/dylanljones/rbox) (`GPL-3.0-only`, see [licenses/rbox-GPL-3.0.txt](licenses/rbox-GPL-3.0.txt)), so distributed standalone builds that include `rbox-js` are licensed under **GPL-3.0-only**. It also builds on allin1 (MIT), HT Demucs (MIT code), madmom, Meyda, fft.js, ONNX Runtime, Electron, and FFmpeg supplied by [`ffmpeg-static`](https://github.com/eugeneware/ffmpeg-static) (the Windows x64 binary is a gyan.dev essentials build licensed under GPL v3; see [licenses/ffmpeg-static.txt](licenses/ffmpeg-static.txt)). Third-party notices are in [licenses/](licenses/) and ship in the packaged app. Model weights are not included in this repository and are downloaded from Hugging Face on user consent under their respective licenses.

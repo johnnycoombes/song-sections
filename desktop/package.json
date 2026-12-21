@@ -41,7 +41,7 @@
   "build": {
     "appId": "com.surrealmachines.songsections.standalone",
     "productName": "Song Sections",
-    "copyright": "MIT License — Song Sections",
+    "copyright": "Copyright (c) 2026 Matt Jackson - Surreal Machines. Standalone Windows builds licensed under GPL-3.0-only.",
     "directories": {
       "output": "release",
       "buildResources": "assets"
