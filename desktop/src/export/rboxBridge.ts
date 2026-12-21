@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { copyFile, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Section } from "../../../src/core/types.js";
 import type {
@@ -164,7 +165,7 @@ export interface RboxMasterDbInstance {
 }
 
 export interface RboxNativeModule {
-  OpenMode?: { ReadOnly: number };
+  OpenMode?: { ReadOnly: number; ReadWrite?: number };
   LocationSource?: { Settings: number; Options: number; Default: number; Manual: number };
   locateLibrary(): RboxLibraryLocation;
   isRekordboxRunning(): boolean;
@@ -184,6 +185,7 @@ export interface RboxNativeModule {
 }
 
 let cachedRbox: RboxNativeModule | null | undefined;
+let lastRboxLoadError: string | null = null;
 
 /**
  * Loads the native `rbox-js` binding from `<resourcesRoot>/native/node_modules` (packaged Electron)
@@ -210,9 +212,11 @@ export function loadRboxModule(resourcesRoot?: string): RboxNativeModule | null 
       const mod = req("rbox-js") as RboxNativeModule;
       if (mod && typeof mod.locateLibrary === "function" && mod.MasterDb && mod.Anlz) {
         cachedRbox = mod;
+        lastRboxLoadError = null;
         return cachedRbox;
       }
-    } catch {
+    } catch (err) {
+      lastRboxLoadError = err instanceof Error ? err.message : String(err);
       // Try next anchor
     }
   }
@@ -360,9 +364,9 @@ export function inspectTrackWithRbox(opts: {
   const plannedMoodNum: RekordboxMood = opts.mood === 1 ? 1 : 2;
   const plannedMood: "high" | "mid" = plannedMoodNum === 1 ? "high" : "mid";
   const rekordboxRunning = isRekordboxAppRunning(opts.resourcesRoot, rbox);
-  const readOnlyMode = rbox.OpenMode?.ReadOnly ?? 0;
 
   let db: RboxMasterDbInstance | null = null;
+  let cleanupDb: (() => void) | null = null;
   let dbPath: string | null = null;
   let librarySource: RekordboxLibrarySource = "none";
   let searchedDir = "";
@@ -374,44 +378,42 @@ export function inspectTrackWithRbox(opts: {
         // User selected a USBANLZ/export folder without a master.db — let pure-TS USBANLZ scanner handle it
         return null;
       }
-      dbPath = foundDb;
-      librarySource = "custom";
-      searchedDir = foundDb;
-      db = rbox.MasterDb.newWithOpenOptions(foundDb, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
-    } else {
-      const loc = rbox.locateLibrary();
-      dbPath = loc.dbPath;
-      librarySource = mapLocationSource(loc.source, rbox);
-      searchedDir = loc.dbPath;
-      if (!loc.available) {
-        return {
-          engine: "rbox-masterdb",
-          rekordboxRunning,
-          found: false,
-          libraryFound: false,
-          librarySource,
-          masterDbPath: loc.dbPath,
-          searchedDir: loc.dbPath,
-          searchedDirs: [loc.dbPath, loc.analysisRoot],
-          scannedTracks: 0,
-          trackTitle: null,
-          extPath: null,
-          datPath: null,
-          storedPath: null,
-          matchType: null,
-          duplicateCandidates: 0,
-          hasRekordboxGrid: false,
-          rekordboxBeatCount: 0,
-          rekordboxBpm: null,
-          existingMood: null,
-          existingPhrases: [],
-          plannedPhrases: [],
-          plannedMood,
-          isMasked: false,
-        };
-      }
-      db = rbox.MasterDb.fromLocationWithOpenOptions(loc, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
     }
+
+    const opened = openReadOnlyMasterDb(rbox, opts.customRoot);
+    dbPath = opened.dbPath;
+    librarySource = opened.source;
+    searchedDir = opened.dbPath ?? "";
+    cleanupDb = opened.cleanup;
+
+    if (!opened.db) {
+      return {
+        engine: "rbox-masterdb",
+        rekordboxRunning,
+        found: false,
+        libraryFound: false,
+        librarySource,
+        masterDbPath: dbPath,
+        searchedDir,
+        searchedDirs: opened.searchedDirs,
+        scannedTracks: 0,
+        trackTitle: null,
+        extPath: null,
+        datPath: null,
+        storedPath: null,
+        matchType: null,
+        duplicateCandidates: 0,
+        hasRekordboxGrid: false,
+        rekordboxBeatCount: 0,
+        rekordboxBpm: null,
+        existingMood: null,
+        existingPhrases: [],
+        plannedPhrases: [],
+        plannedMood,
+        isMasked: false,
+      };
+    }
+    db = opened.db;
 
     const allContents = db.getContents();
     const scannedTracks = allContents.length;
@@ -566,6 +568,7 @@ export function inspectTrackWithRbox(opts: {
         // Ignore close errors
       }
     }
+    cleanupDb?.();
   }
 }
 
@@ -688,11 +691,82 @@ function normalizeLocalAudioPath(rawPath: string): string {
   return s;
 }
 
+function inferAnalysisRootForDb(dbPath: string): string {
+  const dir = dirname(dbPath);
+  const shareDir = join(dir, "share");
+  if (existsSync(shareDir)) return shareDir;
+  return dir;
+}
+
+/**
+ * Copies `master.db` (plus `-wal` / `-shm` sidecars if present) into a throwaway temp folder
+ * and opens that temporary copy with `OpenMode.ReadWrite` so SQLite/SQLCipher can initialize `-shm`
+ * on WAL-mode Rekordbox 7 databases without ever opening the user's real `master.db` for writing.
+ */
+function openTempSnapshotCopy(
+  rbox: RboxNativeModule,
+  realDbPath: string,
+  realLocation: RboxLibraryLocation | null,
+): { db: RboxMasterDbInstance; cleanup: () => void } {
+  const tempDir = join(tmpdir(), `song-sections-rb-${randomUUID()}`);
+  mkdirSync(tempDir, { recursive: true });
+  const tempDbPath = join(tempDir, "master.db");
+  const cleanup = () => {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temp cleanup errors
+    }
+  };
+
+  try {
+    copyFileSync(realDbPath, tempDbPath);
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = `${realDbPath}${suffix}`;
+      if (existsSync(sidecar)) {
+        try {
+          copyFileSync(sidecar, `${tempDbPath}${suffix}`);
+        } catch {
+          // Non-fatal if -shm is locked; SQLite rebuilds it from -wal on the temp copy
+        }
+      }
+    }
+
+    const readWriteMode = rbox.OpenMode?.ReadWrite ?? 1;
+    const analysisRoot = realLocation?.analysisRoot ?? inferAnalysisRootForDb(realDbPath);
+    const settingsRoot = realLocation?.settingsRoot ?? dirname(realDbPath);
+    const snapLoc: RboxLibraryLocation = {
+      dbPath: tempDbPath,
+      analysisRoot,
+      settingsRoot,
+      source: realLocation?.source ?? (rbox.LocationSource?.Manual ?? 3),
+      available: true,
+    };
+
+    const db =
+      typeof rbox.MasterDb.fromLocationWithOpenOptions === "function"
+        ? rbox.MasterDb.fromLocationWithOpenOptions(snapLoc, { openMode: readWriteMode, busyTimeoutMs: 3000 })
+        : rbox.MasterDb.newWithOpenOptions(tempDbPath, { openMode: readWriteMode, busyTimeoutMs: 3000 });
+    return { db, cleanup };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
 function openReadOnlyMasterDb(
   rbox: RboxNativeModule,
   customRoot?: string | null,
-): { db: RboxMasterDbInstance | null; dbPath: string | null; source: RekordboxLibrarySource; error: string | null } {
+): {
+  db: RboxMasterDbInstance | null;
+  dbPath: string | null;
+  source: RekordboxLibrarySource;
+  searchedDirs: string[];
+  error: string | null;
+  cleanup: (() => void) | null;
+} {
   const readOnlyMode = rbox.OpenMode?.ReadOnly ?? 0;
+
   if (customRoot && customRoot.trim().length > 0) {
     const foundDb = findMasterDbInCustomPath(customRoot.trim());
     if (!foundDb) {
@@ -700,30 +774,75 @@ function openReadOnlyMasterDb(
         db: null,
         dbPath: customRoot.trim(),
         source: "custom",
+        searchedDirs: [customRoot.trim()],
         error: `No master.db found inside "${customRoot.trim()}". Select the folder containing Rekordbox's master.db (for example Pioneer\\rekordbox or PIONEER\\Master).`,
+        cleanup: null,
       };
     }
-    const db = rbox.MasterDb.newWithOpenOptions(foundDb, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
-    return { db, dbPath: foundDb, source: "custom", error: null };
+    try {
+      const db = rbox.MasterDb.newWithOpenOptions(foundDb, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
+      return { db, dbPath: foundDb, source: "custom", searchedDirs: [foundDb], error: null, cleanup: null };
+    } catch (directErr) {
+      // Fallback: Rekordbox 7 WAL-mode master.db often rejects SQLite `?mode=ro` with SQLITE_CANTOPEN
+      // when `-shm` is absent or locked. Copy to a throwaway temp snapshot so the real DB is never modified.
+      try {
+        const snap = openTempSnapshotCopy(rbox, foundDb, null);
+        return { db: snap.db, dbPath: foundDb, source: "custom", searchedDirs: [foundDb], error: null, cleanup: snap.cleanup };
+      } catch (snapErr) {
+        const msg = snapErr instanceof Error ? snapErr.message : String(directErr);
+        return {
+          db: null,
+          dbPath: foundDb,
+          source: "custom",
+          searchedDirs: [foundDb],
+          error: `Could not open Rekordbox database at "${foundDb}": ${msg}`,
+          cleanup: null,
+        };
+      }
+    }
   }
 
   const loc = rbox.locateLibrary();
   const source = mapLocationSource(loc.source, rbox);
+  const searchedDirs = [loc.dbPath, loc.analysisRoot].filter(Boolean);
   if (!loc.available) {
     return {
       db: null,
       dbPath: loc.dbPath,
       source,
+      searchedDirs,
       error: `Rekordbox database not found (or its drive is disconnected): ${loc.dbPath}`,
+      cleanup: null,
     };
   }
-  const db = rbox.MasterDb.fromLocationWithOpenOptions(loc, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
-  return { db, dbPath: loc.dbPath, source, error: null };
+
+  try {
+    const db = rbox.MasterDb.fromLocationWithOpenOptions(loc, { openMode: readOnlyMode, busyTimeoutMs: 3000 });
+    return { db, dbPath: loc.dbPath, source, searchedDirs, error: null, cleanup: null };
+  } catch (directErr) {
+    // Fallback for WAL-mode / locked Rekordbox 7 master.db: read from a throwaway temp snapshot copy
+    // while keeping `analysisRoot` pointing at the real Rekordbox USBANLZ folder.
+    try {
+      const snap = openTempSnapshotCopy(rbox, loc.dbPath, loc);
+      return { db: snap.db, dbPath: loc.dbPath, source, searchedDirs, error: null, cleanup: snap.cleanup };
+    } catch (snapErr) {
+      const msg = snapErr instanceof Error ? snapErr.message : String(directErr);
+      return {
+        db: null,
+        dbPath: loc.dbPath,
+        source,
+        searchedDirs,
+        error: `Could not open Rekordbox database at "${loc.dbPath}": ${msg}`,
+        cleanup: null,
+      };
+    }
+  }
 }
 
 /**
  * Loads the entire Rekordbox 6/7 library (tracks, playlists, cue counts) strictly read-only via `rbox-js`.
- * Always opens `master.db` with `OpenMode.ReadOnly` (0) and closes the handle before returning.
+ * Always opens `master.db` read-only (falling back to a throwaway temp snapshot copy for WAL-mode DBs
+ * so the real `master.db` is never touched) and closes the handle before returning.
  */
 export function loadRekordboxLibrarySnapshot(opts?: {
   customRoot?: string | null;
@@ -737,7 +856,9 @@ export function loadRekordboxLibrarySnapshot(opts?: {
       rekordboxRunning: false,
       source: "none",
       dbPath: null,
-      error: "Native rbox-js library reader is not available in this environment.",
+      error: lastRboxLoadError
+        ? `Native rbox-js library reader failed to load: ${lastRboxLoadError}`
+        : "Native rbox-js library reader is not available in this environment.",
       tracks: [],
       playlists: [],
     };
@@ -745,8 +866,14 @@ export function loadRekordboxLibrarySnapshot(opts?: {
 
   const rekordboxRunning = isRekordboxAppRunning(opts?.resourcesRoot, rbox);
   let db: RboxMasterDbInstance | null = null;
+  let cleanupDb: (() => void) | null = null;
+  let resolvedDbPath: string | null = null;
+  let resolvedSource: RekordboxLibrarySource = "none";
   try {
     const opened = openReadOnlyMasterDb(rbox, opts?.customRoot);
+    resolvedDbPath = opened.dbPath;
+    resolvedSource = opened.source;
+    cleanupDb = opened.cleanup;
     if (!opened.db) {
       return {
         available: false,
@@ -862,8 +989,8 @@ export function loadRekordboxLibrarySnapshot(opts?: {
     return {
       available: false,
       rekordboxRunning,
-      source: "none",
-      dbPath: null,
+      source: resolvedSource,
+      dbPath: resolvedDbPath,
       error: err instanceof Error ? err.message : String(err),
       tracks: [],
       playlists: [],
@@ -876,6 +1003,7 @@ export function loadRekordboxLibrarySnapshot(opts?: {
         // Ignore close errors
       }
     }
+    cleanupDb?.();
   }
 }
 
@@ -906,8 +1034,10 @@ export function inspectRekordboxLibraryTrackDetail(opts: {
   if (!rbox) return empty;
 
   let db: RboxMasterDbInstance | null = null;
+  let cleanupDb: (() => void) | null = null;
   try {
     const opened = openReadOnlyMasterDb(rbox, opts.customRoot);
+    cleanupDb = opened.cleanup;
     if (!opened.db) return empty;
     db = opened.db;
 
@@ -989,5 +1119,6 @@ export function inspectRekordboxLibraryTrackDetail(opts: {
         // Ignore close errors
       }
     }
+    cleanupDb?.();
   }
 }

@@ -447,4 +447,72 @@ describe("rbox-js native bridge (read-only master.db + guarded Anlz PSSI commit)
     ]);
     expect(closeSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("falls back to a throwaway temp snapshot copy when direct OpenMode.ReadOnly fails on WAL-mode master.db", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ss-rbox-wal-"));
+    temps.push(root);
+    const realDbPath = join(root, "master.db");
+    const realWalPath = `${realDbPath}-wal`;
+    const realShareDir = join(root, "share");
+    await writeFile(realDbPath, "fake-sqlcipher-master-db");
+    await writeFile(realWalPath, "fake-wal-sidecar");
+
+    let openedTempPath: string | null = null;
+    const closeSpy = vi.fn();
+    const openSpy = vi.fn((loc: { dbPath: string; analysisRoot: string }, opts: { openMode?: number }) => {
+      if (opts.openMode === 0) {
+        throw new Error("unable to open database file");
+      }
+      openedTempPath = loc.dbPath;
+      expect(loc.dbPath).not.toBe(realDbPath);
+      expect(existsSync(loc.dbPath)).toBe(true);
+      expect(existsSync(`${loc.dbPath}-wal`)).toBe(true);
+      expect(loc.analysisRoot).toBe(realShareDir);
+      return {
+        close: closeSpy,
+        shareDirectory: () => loc.analysisRoot,
+        getContents: () => [],
+        getContentByPath: () => null,
+        getContentAnlzPaths: () => null,
+        getTracks: () => [{ id: "99", title: "WAL Track", path: "" }],
+        getPlaylistTree: () => [],
+        getCues: () => [],
+      };
+    });
+
+    const mockRbox: RboxNativeModule = {
+      OpenMode: { ReadOnly: 0, ReadWrite: 1 },
+      LocationSource: { Settings: 0, Options: 1, Default: 2, Manual: 3 },
+      locateLibrary: () => ({
+        dbPath: realDbPath,
+        analysisRoot: realShareDir,
+        settingsRoot: root,
+        source: 0,
+        available: true,
+      }),
+      isRekordboxRunning: () => false,
+      MasterDb: {
+        fromLocationWithOpenOptions: openSpy,
+        newWithOpenOptions: openSpy as unknown as RboxNativeModule["MasterDb"]["newWithOpenOptions"],
+      },
+      Anlz: {
+        load: () => {
+          throw new Error("unused");
+        },
+      },
+    };
+
+    const snap = loadRekordboxLibrarySnapshot({ rboxOverride: mockRbox });
+    expect(snap.available).toBe(true);
+    expect(snap.dbPath).toBe(realDbPath);
+    expect(snap.tracks).toHaveLength(1);
+    expect(snap.tracks[0].title).toBe("WAL Track");
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(openedTempPath).not.toBeNull();
+    // Temp snapshot file & directory must be cleaned up after closing
+    expect(existsSync(openedTempPath!)).toBe(false);
+    // Real master.db remains untouched
+    expect(await readFile(realDbPath, "utf8")).toBe("fake-sqlcipher-master-db");
+  });
 });
