@@ -6,6 +6,7 @@
     MarkerFormat,
     RekordboxAnlzStatus,
     RekordboxPhraseMood,
+    RekordboxPhrasePreviewItem,
     StandaloneExportSnapshot,
   } from "../shared/ipc.js";
   import { ALL_MARKER_FORMATS } from "../shared/ipc.js";
@@ -19,7 +20,7 @@
     onclose: () => void;
     onbatch: (opts: BatchExportOptions) => void;
     onsinglemarker: (format: MarkerFormat | "all") => void;
-    onfindrekordbox: (customRoot?: string | null) => Promise<RekordboxAnlzStatus>;
+    onfindrekordbox: (mood: RekordboxPhraseMood, customRoot?: string | null) => Promise<RekordboxAnlzStatus>;
     onchooserekordboxroot: () => Promise<string | null>;
     onwriterekordboxphrases: (mood: RekordboxPhraseMood, customRoot?: string | null) => Promise<void>;
   }
@@ -54,11 +55,12 @@
     rekordbox: true,
   });
 
-  // Rekordbox 7 PSSI (Phrase Bar) state
+  // Rekordbox 7 PSSI (Phrase Bar) strictly read-only inspection state until user commits
   let rbMood = $state<RekordboxPhraseMood>("mid");
   let rbCustomRoot = $state<string | null>(null);
   let rbStatus = $state<RekordboxAnlzStatus | null>(null);
   let rbScanning = $state(false);
+  let rbConfirmCommit = $state(false);
 
   const FORMAT_LABELS: Record<MarkerFormat, { name: string; desc: string }> = {
     rekordbox: {
@@ -90,10 +92,38 @@
     exportMixSlices || (exportFullStems && hasStems) || (exportStemSlices && hasStems) || activeFormats.length > 0,
   );
 
-  async function scanRekordbox(customRoot: string | null = rbCustomRoot) {
+  function fmtTime(sec: number): string {
+    const s = Math.max(0, Math.round(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r.toString().padStart(2, "0")}`;
+  }
+
+  function summarizePhrases(items: readonly RekordboxPhrasePreviewItem[], maxShown = 6): string {
+    if (items.length === 0) return "None";
+    const shown = items.slice(0, maxShown).map((p) => `${p.label} (${fmtTime(p.timeSec)})`);
+    const extra = items.length > maxShown ? ` +${items.length - maxShown} more` : "";
+    return `${shown.join(" · ")}${extra}`;
+  }
+
+  function shortAnlzPath(fullPath: string): string {
+    const parts = fullPath.replace(/\\/g, "/").split("/");
+    return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : fullPath;
+  }
+
+  function sourceLabel(src: RekordboxAnlzStatus["librarySource"]): string {
+    if (src === "options.json") return "options.json";
+    if (src === "rekordbox3.settings") return "rekordbox3.settings";
+    if (src === "custom") return "custom folder";
+    if (src === "default") return "default folder";
+    return "not detected";
+  }
+
+  async function scanRekordbox(mood: RekordboxPhraseMood = rbMood, customRoot: string | null = rbCustomRoot) {
     rbScanning = true;
+    rbConfirmCommit = false;
     try {
-      rbStatus = await onfindrekordbox(customRoot);
+      rbStatus = await onfindrekordbox(mood, customRoot);
     } catch {
       rbStatus = null;
     } finally {
@@ -106,11 +136,20 @@
     const picked = await onchooserekordboxroot();
     if (!picked) return;
     rbCustomRoot = picked;
-    await scanRekordbox(picked);
+    await scanRekordbox(rbMood, picked);
+  }
+
+  function onMoodChange() {
+    void scanRekordbox(rbMood, rbCustomRoot);
+  }
+
+  async function confirmCommitPhrases() {
+    if (busy || rbScanning || !rbStatus?.found) return;
+    await onwriterekordboxphrases(rbMood, rbCustomRoot);
   }
 
   onMount(() => {
-    void scanRekordbox(null);
+    void scanRekordbox(rbMood, null);
   });
 
   function submitBatch() {
@@ -128,12 +167,177 @@
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !busy) {
       e.stopPropagation();
+      if (rbConfirmCommit) {
+        rbConfirmCommit = false;
+        return;
+      }
       onclose();
     }
   }
 </script>
 
 <svelte:window onkeydowncapture={onkeydown} />
+
+{#snippet rekordboxPanel()}
+  <div class="section rb-box">
+    <div class="rb-head">
+      <span class="sec-title">Rekordbox 7 Song Structure (Phrase Bar · PSSI)</span>
+      <div class="rb-badges">
+        <span class="rb-pill ro" title="Inspection is strictly read-only until you confirm commit">
+          {rbStatus?.engine === "rbox-masterdb" ? "master.db · Read-Only" : "Read-Only"}
+        </span>
+        {#if rbScanning}
+          <span class="rb-pill">Scanning…</span>
+        {:else if rbStatus?.found}
+          <span class="rb-pill ok">Track Matched</span>
+        {:else if rbStatus?.libraryFound}
+          <span class="rb-pill warn">{rbStatus.trackTitle ? "Not Analyzed in RB" : "DB Found · Track Missing"}</span>
+        {:else}
+          <span class="rb-pill warn">DB Not Found</span>
+        {/if}
+      </div>
+    </div>
+
+    {#if rbStatus?.rekordboxRunning}
+      <div class="rb-running-warn">
+        <strong>Rekordbox 7 is currently running.</strong> Close Rekordbox 7 and click <strong>Refresh</strong> before committing Phrase Bar changes.
+      </div>
+    {/if}
+
+    {#if rbStatus}
+      <div class="rb-meta">
+        {#if rbStatus.libraryFound}
+          <div class="rb-line" title={rbStatus.searchedDir}>
+            <span class="rb-k">
+              {rbStatus.engine === "rbox-masterdb" ? "Database" : "Library"} ({sourceLabel(rbStatus.librarySource)}):
+            </span>
+            <code class="rb-path">{rbStatus.searchedDir}</code>
+            <span class="rb-dim">
+              ({rbStatus.scannedTracks} {rbStatus.engine === "rbox-masterdb" ? "tracks in master.db" : "tracks scanned"})
+            </span>
+          </div>
+        {:else}
+          <div class="rb-line" title={rbStatus.searchedDirs.join("\n")}>
+            <span class="rb-k">Rekordbox 7 library not available.</span>
+            {#if rbStatus.searchedDir}
+              <span class="rb-dim">Checked <code>{rbStatus.searchedDir}</code></span>
+            {/if}
+          </div>
+          <p class="rb-desc">
+            Click <strong>Browse Folder…</strong> to pick your Rekordbox database folder (e.g. <code>PIONEER\Master</code>, <code>rekordbox</code>, or <code>USBANLZ</code>).
+          </p>
+        {/if}
+
+        {#if rbStatus.found && rbStatus.extPath}
+          <div class="rb-preview">
+            {#if rbStatus.trackTitle}
+              <div class="rb-line">
+                <span class="rb-k">Rekordbox Track:</span>
+                <span>{rbStatus.trackTitle}</span>
+              </div>
+            {/if}
+            <div class="rb-line" title={rbStatus.extPath}>
+              <span class="rb-k">ANLZ file:</span>
+              <code>{shortAnlzPath(rbStatus.extPath)}</code>
+              <span class="rb-dim">
+                ({rbStatus.matchType === "masterdb-path"
+                  ? "master.db exact match"
+                  : rbStatus.matchType === "filename"
+                    ? "filename match"
+                    : "exact path match"}{#if rbStatus.duplicateCandidates > 1}, disambiguated from {rbStatus.duplicateCandidates} same-named tracks{/if})
+              </span>
+            </div>
+            <div class="rb-line">
+              <span class="rb-k">Beatgrid:</span>
+              <span>
+                {#if rbStatus.hasRekordboxGrid}
+                  Rekordbox PQTZ ({rbStatus.rekordboxBeatCount} beats{#if rbStatus.rekordboxBpm} @ {rbStatus.rekordboxBpm.toFixed(1)} BPM{/if})
+                {:else}
+                  Song Sections detected beats (no companion .DAT grid found)
+                {/if}
+              </span>
+            </div>
+            <div class="rb-line">
+              <span class="rb-k">Existing ({rbStatus.existingPhrases.length}):</span>
+              <span class="rb-dim">{summarizePhrases(rbStatus.existingPhrases)}</span>
+            </div>
+            <div class="rb-line">
+              <span class="rb-k">Planned ({rbStatus.plannedPhrases.length}):</span>
+              <span>{summarizePhrases(rbStatus.plannedPhrases)}</span>
+            </div>
+          </div>
+        {:else if rbStatus.libraryFound}
+          <p class="rb-desc">
+            {#if rbStatus.trackTitle}
+              Found <strong>{rbStatus.trackTitle}</strong> in <code>master.db</code>, but its <code>ANLZ0000.EXT</code> file does not exist yet. Run Track Analysis in Rekordbox 7 first.
+            {:else}
+              This audio file wasn’t found among the {rbStatus.scannedTracks} tracks in Rekordbox. Import and analyze it in Rekordbox 7 first, or browse to a different library/USB drive.
+            {/if}
+          </p>
+        {/if}
+      </div>
+    {:else if !rbScanning}
+      <p class="rb-desc">
+        Inspects your local Rekordbox 7 library strictly read-only and previews Phrase Bar updates before writing anything to disk.
+      </p>
+    {/if}
+
+    <div class="rb-controls">
+      <label class="rb-mood">
+        <span>Phrase Mood</span>
+        <select bind:value={rbMood} onchange={onMoodChange} disabled={busy || rbScanning}>
+          <option value="mid">Mid (Intro / Verse 1–6 / Bridge / Chorus / Outro)</option>
+          <option value="high">High / Club (Intro / Up / Down / Chorus / Outro)</option>
+        </select>
+      </label>
+      <div class="rb-actions">
+        <TextButton
+          labels={{ off: "Refresh", on: "Refresh" }}
+          appearance="subtle"
+          disabled={busy || rbScanning}
+          onValueChange={() => void scanRekordbox(rbMood, rbCustomRoot)}
+        />
+        <TextButton
+          labels={{ off: "Browse Folder…", on: "Browse Folder…" }}
+          appearance="subtle"
+          disabled={busy || rbScanning}
+          onValueChange={() => void browseRekordboxRoot()}
+        />
+        {#if !rbConfirmCommit}
+          <TextButton
+            labels={{ off: "Commit Phrases…", on: "Commit Phrases…" }}
+            appearance={markersOnly ? "primary" : "subtle"}
+            disabled={busy || rbScanning || !rbStatus?.found || Boolean(rbStatus?.rekordboxRunning)}
+            onValueChange={() => (rbConfirmCommit = true)}
+          />
+        {/if}
+      </div>
+    </div>
+
+    {#if rbConfirmCommit && rbStatus?.found && rbStatus.extPath}
+      <div class="rb-confirm">
+        <p class="rb-confirm-text">
+          <strong>Confirm write to Rekordbox 7:</strong> Commit {rbStatus.plannedPhrases.length} {rbMood === "high" ? "High" : "Mid"} phrases to
+          <code>{shortAnlzPath(rbStatus.extPath)}</code>? A <code>.bak</code> backup is saved first.
+        </p>
+        <div class="rb-confirm-actions">
+          <TextButton
+            labels={{ off: "Cancel", on: "Cancel" }}
+            appearance="subtle"
+            disabled={busy}
+            onValueChange={() => (rbConfirmCommit = false)}
+          />
+          <TextButton
+            labels={{ off: busy ? "Committing…" : "Confirm & Commit", on: busy ? "Committing…" : "Confirm & Commit" }}
+            appearance="primary"
+            disabled={busy || Boolean(rbStatus.rekordboxRunning)}
+            onValueChange={() => void confirmCommitPhrases()}
+          />
+        </div>
+      </div>
+    {/if}
+  </div>
+{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={() => !busy && onclose()}>
@@ -150,7 +354,7 @@
     </div>
 
     {#if markersOnly}
-      <p class="intro">Save a marker/cue file (including Rekordbox 7 XML) or write Song Structure Phrases directly into Rekordbox 7.</p>
+      <p class="intro">Save a marker/cue file (including Rekordbox 7 XML) or inspect &amp; commit Song Structure Phrases to Rekordbox 7.</p>
       <div class="marker-grid">
         {#each ORDERED_FORMATS as fmt (fmt)}
           <button type="button" class="marker-card" class:featured={fmt === "rekordbox"} disabled={busy} onclick={() => onsinglemarker(fmt)}>
@@ -160,44 +364,7 @@
         {/each}
       </div>
 
-      <div class="section rb-box">
-        <div class="rb-head">
-          <span class="sec-title">Rekordbox 7 Song Structure (Phrase Bar · PSSI)</span>
-          {#if rbScanning}
-            <span class="rb-pill">Scanning…</span>
-          {:else if rbStatus?.found}
-            <span class="rb-pill ok">Track Found in Rekordbox</span>
-          {:else}
-            <span class="rb-pill">Not in Local USBANLZ</span>
-          {/if}
-        </div>
-        <p class="rb-desc">
-          Writes native Rekordbox 7 Phrase Bar sections directly into this track’s <code>ANLZ0000.EXT</code> file (aligned to Rekordbox’s beatgrid, with an automatic <code>.bak</code> backup). Close Rekordbox 7 before writing.
-        </p>
-        <div class="rb-controls">
-          <label class="rb-mood">
-            <span>Phrase Mood</span>
-            <select bind:value={rbMood} disabled={busy}>
-              <option value="mid">Mid (Intro / Verse 1–6 / Bridge / Chorus / Outro)</option>
-              <option value="high">High / Club (Intro / Up / Down / Chorus / Outro)</option>
-            </select>
-          </label>
-          <div class="rb-actions">
-            <TextButton
-              labels={{ off: "Browse USBANLZ…", on: "Browse USBANLZ…" }}
-              appearance="subtle"
-              disabled={busy || rbScanning}
-              onValueChange={() => void browseRekordboxRoot()}
-            />
-            <TextButton
-              labels={{ off: busy ? "Writing…" : "Write Phrase Bar…", on: busy ? "Writing…" : "Write Phrase Bar…" }}
-              appearance="primary"
-              disabled={busy || rbScanning || !rbStatus?.found}
-              onValueChange={() => void onwriterekordboxphrases(rbMood, rbCustomRoot)}
-            />
-          </div>
-        </div>
-      </div>
+      {@render rekordboxPanel()}
 
       <div class="modal-foot">
         <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" disabled={busy} onValueChange={onclose} />
@@ -249,41 +416,7 @@
         </label>
       </div>
 
-      <div class="section rb-box">
-        <div class="rb-head">
-          <span class="sec-title">Direct Rekordbox 7 Phrase Bar (PSSI)</span>
-          {#if rbScanning}
-            <span class="rb-pill">Scanning…</span>
-          {:else if rbStatus?.found}
-            <span class="rb-pill ok">Track Found in Rekordbox</span>
-          {:else}
-            <span class="rb-pill">Not in Local USBANLZ</span>
-          {/if}
-        </div>
-        <div class="rb-controls">
-          <label class="rb-mood">
-            <span>Mood</span>
-            <select bind:value={rbMood} disabled={busy}>
-              <option value="mid">Mid (Intro / Verse 1–6 / Bridge / Chorus / Outro)</option>
-              <option value="high">High / Club (Intro / Up / Down / Chorus / Outro)</option>
-            </select>
-          </label>
-          <div class="rb-actions">
-            <TextButton
-              labels={{ off: "Browse USBANLZ…", on: "Browse USBANLZ…" }}
-              appearance="subtle"
-              disabled={busy || rbScanning}
-              onValueChange={() => void browseRekordboxRoot()}
-            />
-            <TextButton
-              labels={{ off: "Write Phrases", on: "Write Phrases" }}
-              appearance="subtle"
-              disabled={busy || rbScanning || !rbStatus?.found}
-              onValueChange={() => void onwriterekordboxphrases(rbMood, rbCustomRoot)}
-            />
-          </div>
-        </div>
-      </div>
+      {@render rekordboxPanel()}
 
       <div class="modal-foot">
         <TextButton labels={{ off: "Cancel", on: "Cancel" }} appearance="subtle" disabled={busy} onValueChange={onclose} />
@@ -310,7 +443,7 @@
     padding: 20px;
   }
   .modal {
-    width: 560px;
+    width: 600px;
     max-width: 100%;
     max-height: calc(100vh - 40px);
     overflow-y: auto;
@@ -446,6 +579,12 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
+  }
+  .rb-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
   }
   .rb-pill {
     font-size: 10px;
@@ -457,9 +596,61 @@
     color: var(--muted-text-color);
     white-space: nowrap;
   }
+  .rb-pill.ro {
+    opacity: 0.9;
+  }
   .rb-pill.ok {
     border-color: var(--live-on);
     color: var(--live-fg);
+  }
+  .rb-pill.warn {
+    border-color: #c88a2e;
+    color: var(--live-fg);
+  }
+  .rb-running-warn {
+    padding: 6px 8px;
+    border-radius: 2px;
+    border: 1px solid #c88a2e;
+    background: rgba(200, 138, 46, 0.14);
+    color: var(--live-fg);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .rb-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .rb-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 8px;
+    background: var(--live-surface);
+    border: 1px solid var(--live-frame);
+    border-radius: 2px;
+  }
+  .rb-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: baseline;
+    word-break: break-word;
+  }
+  .rb-k {
+    font-weight: 600;
+    color: var(--live-fg);
+    white-space: nowrap;
+  }
+  .rb-path {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rb-dim {
+    color: var(--muted-text-color);
   }
   .rb-desc {
     margin: 0;
@@ -493,6 +684,26 @@
   .rb-actions {
     display: flex;
     align-items: center;
+    gap: 6px;
+  }
+  .rb-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--live-surface);
+    border: 1px solid var(--live-on);
+    border-radius: 2px;
+  }
+  .rb-confirm-text {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--live-fg);
+  }
+  .rb-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
     gap: 6px;
   }
   .modal-foot {

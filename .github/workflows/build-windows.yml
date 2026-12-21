@@ -40,7 +40,7 @@ jobs:
       - name: Build and package Windows x64 Electron app
         run: npm run dist:win
 
-      - name: Verify packaged Windows resources and ONNX Runtime loading
+      - name: Verify packaged Windows resources, ONNX Runtime, and rbox-js loading
         shell: pwsh
         run: |
           $unpacked = "release\win-unpacked"
@@ -53,6 +53,8 @@ jobs:
             "$unpacked\resources\native\node_modules\onnxruntime-node\package.json",
             "$unpacked\resources\native\node_modules\onnxruntime-node\bin\napi-v6\win32\x64\onnxruntime_binding.node",
             "$unpacked\resources\native\node_modules\onnxruntime-node\bin\napi-v6\win32\x64\onnxruntime.dll",
+            "$unpacked\resources\native\node_modules\rbox-js\package.json",
+            "$unpacked\resources\native\node_modules\@dylanljones\rbox-js-win32-x64-msvc\rbox-js.win32-x64-msvc.node",
             "$unpacked\resources\bin\ffmpeg.exe"
           )
           $missing = @()
@@ -74,6 +76,12 @@ jobs:
             exit 1
           }
           Write-Host $ortOut
+          $rboxOut = node -e "const rbox = require('./release/win-unpacked/resources/native/node_modules/rbox-js'); console.log('rbox-js loaded:', typeof rbox.locateLibrary, typeof rbox.MasterDb, typeof rbox.Anlz, typeof rbox.isRekordboxRunning);" 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::rbox-js load failed: $rboxOut"
+            exit 1
+          }
+          Write-Host $rboxOut
           Get-ChildItem release\*.exe, release\*.zip | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows Installer (.exe)

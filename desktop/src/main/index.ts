@@ -34,10 +34,17 @@ import {
   type StandaloneExportSnapshot,
 } from "../shared/ipc.js";
 import {
-  defaultRekordboxAnlzRoots,
-  findTrackAnlzFiles,
+  discoverRekordboxAnlzRoots,
+  inspectRekordboxTrack,
+  scanTrackAnlzFiles,
   writeRekordboxSongStructure,
 } from "../export/rekordboxAnlz.js";
+import {
+  commitPhrasesWithRbox,
+  getDefaultRboxBrowseDir,
+  inspectTrackWithRbox,
+  isRekordboxAppRunning,
+} from "../export/rboxBridge.js";
 import {
   clearStorageCache,
   inspectStorageUsage,
@@ -595,27 +602,83 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     },
   );
 
-  ipcMain.handle("rekordbox:find-anlz", async (_e, customRoot?: string | null): Promise<RekordboxAnlzStatus> => {
-    const ctx = session?.getExportContext();
-    const roots = customRoot && customRoot.trim().length > 0 ? [resolve(customRoot.trim())] : defaultRekordboxAnlzRoots();
-    const searchedDir = roots[0] ?? "";
-    if (!ctx?.audioFilePath || roots.length === 0) {
-      return { found: false, extPath: null, datPath: null, searchedDir };
-    }
-    const match = await findTrackAnlzFiles(ctx.audioFilePath, roots);
-    return {
-      found: match !== null,
-      extPath: match?.extPath ?? null,
-      datPath: match?.datPath ?? null,
-      searchedDir,
-    };
-  });
+  const resourcesRoot = getResourcesRoot();
+
+  ipcMain.handle(
+    "rekordbox:find-anlz",
+    async (
+      _e,
+      snapshot: StandaloneExportSnapshot,
+      mood: RekordboxPhraseMood = "mid",
+      customRoot?: string | null,
+    ): Promise<RekordboxAnlzStatus> => {
+      const ctx = session?.getExportContext();
+      const rbRunning = isRekordboxAppRunning(resourcesRoot);
+      if (!ctx?.audioFilePath) {
+        const discovered = await discoverRekordboxAnlzRoots({ customRoot });
+        return {
+          engine: "anlz-scan",
+          rekordboxRunning: rbRunning,
+          found: false,
+          libraryFound: discovered.existingDirs.length > 0,
+          librarySource: discovered.source,
+          masterDbPath: discovered.masterDbPath,
+          searchedDir: discovered.existingDirs[0] ?? discovered.candidateDirs[0] ?? "",
+          searchedDirs: discovered.candidateDirs,
+          scannedTracks: 0,
+          trackTitle: null,
+          extPath: null,
+          datPath: null,
+          storedPath: null,
+          matchType: null,
+          duplicateCandidates: 0,
+          hasRekordboxGrid: false,
+          rekordboxBeatCount: 0,
+          rekordboxBpm: null,
+          existingMood: null,
+          existingPhrases: [],
+          plannedPhrases: [],
+          plannedMood: mood,
+          isMasked: false,
+        };
+      }
+
+      // 1. Primary: strictly read-only Rekordbox 6/7 master.db lookup via native rbox-js
+      const rboxResult = inspectTrackWithRbox({
+        audioFilePath: ctx.audioFilePath,
+        sections: snapshot.sections,
+        fallbackBeats: ctx.beats,
+        fallbackBpm: ctx.bpm,
+        durationSec: ctx.durationSec,
+        mood: mood === "high" ? 1 : 2,
+        customRoot,
+        resourcesRoot,
+      });
+      if (rboxResult) {
+        return rboxResult;
+      }
+
+      // 2. Fallback: pure-TS USBANLZ scan (used for standalone USB exports without master.db or if rbox-js is unavailable)
+      return inspectRekordboxTrack({
+        audioFilePath: ctx.audioFilePath,
+        sections: snapshot.sections,
+        fallbackBeats: ctx.beats,
+        fallbackBpm: ctx.bpm,
+        durationSec: ctx.durationSec,
+        mood: mood === "high" ? 1 : 2,
+        customRoot,
+        rekordboxRunning: rbRunning,
+      });
+    },
+  );
 
   ipcMain.handle("rekordbox:choose-root", async (): Promise<string | null> => {
     if (!mainWindow) return null;
-    const defaultRoot = defaultRekordboxAnlzRoots()[0];
+    const rboxDefault = getDefaultRboxBrowseDir(resourcesRoot);
+    const discovered = await discoverRekordboxAnlzRoots();
+    const defaultRoot = rboxDefault ?? discovered.existingDirs[0] ?? discovered.candidateDirs[0];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: "Select Rekordbox USBANLZ Folder",
+      title: "Select Rekordbox Database (master.db), PIONEER, or USBANLZ Folder",
       defaultPath: defaultRoot && existsSync(defaultRoot) ? defaultRoot : undefined,
       properties: ["openDirectory"],
     });
@@ -632,23 +695,78 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     ): Promise<RekordboxPhraseExportResult> => {
       const ctx = session?.getExportContext();
       if (!ctx?.audioFilePath) throw new Error("No audio file is currently open.");
-      const roots = customRoot && customRoot.trim().length > 0 ? [resolve(customRoot.trim())] : defaultRekordboxAnlzRoots();
-      const match = await findTrackAnlzFiles(ctx.audioFilePath, roots);
-      if (!match) {
-        throw new Error(
-          "Track not found in Rekordbox's USBANLZ folder. Import and analyze the track in Rekordbox 7 first, or browse to your Rekordbox USBANLZ folder if your library is on an external drive.",
-        );
+
+      if (isRekordboxAppRunning(resourcesRoot)) {
+        throw new Error("Rekordbox 7 is currently running. Close Rekordbox 7 first, then click Refresh and commit again.");
       }
 
-      const res = await writeRekordboxSongStructure({
-        extPath: match.extPath,
-        datPath: match.datPath,
+      const moodNum = mood === "high" ? 1 : 2;
+      let extPath: string | null = null;
+      let datPath: string | null = null;
+
+      // Resolve exact target via read-only master.db first
+      const rboxInspect = inspectTrackWithRbox({
+        audioFilePath: ctx.audioFilePath,
         sections: snapshot.sections,
         fallbackBeats: ctx.beats,
         fallbackBpm: ctx.bpm,
         durationSec: ctx.durationSec,
-        mood: mood === "high" ? 1 : 2,
+        mood: moodNum,
+        customRoot,
+        resourcesRoot,
       });
+      if (rboxInspect?.found && rboxInspect.extPath) {
+        extPath = rboxInspect.extPath;
+        datPath = rboxInspect.datPath;
+      } else if (rboxInspect && !rboxInspect.found) {
+        throw new Error(
+          !rboxInspect.libraryFound
+            ? `Rekordbox 7 master.db not found at ${rboxInspect.searchedDir}. Use 'Browse Folder…' to select your Rekordbox library folder.`
+            : rboxInspect.trackTitle
+              ? `Found "${rboxInspect.trackTitle}" in master.db, but its ANLZ0000.EXT file does not exist yet. Analyze the track in Rekordbox 7 first.`
+              : `Track not found among ${rboxInspect.scannedTracks} tracks in Rekordbox master.db. Import and analyze the track in Rekordbox 7 first.`,
+        );
+      } else {
+        // Fallback: pure-TS USBANLZ scan (USB export stick / no master.db)
+        const discovered = await discoverRekordboxAnlzRoots({ customRoot });
+        const roots = discovered.existingDirs.length > 0 ? discovered.existingDirs : discovered.candidateDirs;
+        const scan = await scanTrackAnlzFiles(ctx.audioFilePath, roots, {
+          durationSec: ctx.durationSec,
+          bpm: ctx.bpm,
+        });
+        if (!scan.match) {
+          throw new Error(
+            discovered.existingDirs.length === 0
+              ? "Could not locate your Rekordbox 7 library or USBANLZ folder. Use 'Browse Folder…' to select your Rekordbox database folder."
+              : `Track not found among ${scan.scannedTracks} Rekordbox analysis entries. Import and analyze the track in Rekordbox 7 first.`,
+          );
+        }
+        extPath = scan.match.extPath;
+        datPath = scan.match.datPath;
+      }
+
+      const rboxRes = await commitPhrasesWithRbox({
+        extPath,
+        datPath,
+        sections: snapshot.sections,
+        fallbackBeats: ctx.beats,
+        fallbackBpm: ctx.bpm,
+        durationSec: ctx.durationSec,
+        mood: moodNum,
+        resourcesRoot,
+      });
+
+      const res =
+        rboxRes ??
+        (await writeRekordboxSongStructure({
+          extPath,
+          datPath,
+          sections: snapshot.sections,
+          fallbackBeats: ctx.beats,
+          fallbackBpm: ctx.bpm,
+          durationSec: ctx.durationSec,
+          mood: moodNum,
+        }));
 
       const gridNote = res.usedRekordboxGrid ? "aligned to Rekordbox beatgrid" : "aligned to detected beats";
       return {
@@ -656,7 +774,7 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
         backupPath: res.backupPath,
         phraseCount: res.phraseCount,
         usedRekordboxGrid: res.usedRekordboxGrid,
-        summary: `Wrote ${res.phraseCount} Rekordbox 7 phrases (${gridNote}). Reopen Rekordbox 7 to see them.`,
+        summary: `Committed ${res.phraseCount} Rekordbox 7 phrases (${gridNote}). Backup saved as .bak — reopen Rekordbox 7 to see them.`,
       };
     },
   );
