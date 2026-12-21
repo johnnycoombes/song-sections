@@ -602,6 +602,8 @@ function registerIpc(userDataDir: string, getCacheDir: () => string, setCacheDir
     },
   );
 
+  const resourcesRoot = getResourcesRoot();
+
   ipcMain.handle(
     "rekordbox:find-anlz",
     async (
