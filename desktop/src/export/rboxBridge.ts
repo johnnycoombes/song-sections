@@ -51,8 +51,33 @@ export interface RboxDjmdContent {
   folderPath?: string;
   fileNameL?: string;
   title?: string;
+  artistId?: string;
+  albumId?: string;
+  genreId?: string;
+  keyId?: string;
+  analysisDataPath?: string;
   bpm?: number;
   length?: number;
+}
+
+export interface RboxNamedRecord {
+  id: string;
+  name?: string;
+}
+
+export interface RboxFlatPlaylist {
+  id: string;
+  name?: string;
+  attribute?: number;
+  parentId?: string;
+}
+
+export interface RboxHistory {
+  id: string;
+}
+
+export interface RboxHistorySong {
+  contentId: string;
 }
 
 export interface RboxTrack {
@@ -156,11 +181,19 @@ export interface RboxMasterDbInstance {
   close(): void;
   shareDirectory(): string | null;
   getContents(): RboxDjmdContent[];
+  getContentById?: (id: string) => RboxDjmdContent | null;
   getContentByPath(path: string): RboxDjmdContent | null;
   getContentAnlzPaths(id: string): RboxAnlzPaths | null;
   getTracks?: () => RboxTrack[];
+  getArtists?: () => RboxNamedRecord[];
+  getAlbums?: () => RboxNamedRecord[];
+  getGenres?: () => RboxNamedRecord[];
+  getKeys?: () => RboxNamedRecord[];
   getPlaylistTree?: () => RboxPlaylistTreeNode[];
+  getPlaylists?: () => RboxFlatPlaylist[];
   getPlaylistSongs?: (id: string) => RboxPlaylistSong[];
+  getHistories?: () => RboxHistory[];
+  getHistorySongs?: (id: string) => RboxHistorySong[];
   getCues?: () => RboxCue[];
 }
 
@@ -415,23 +448,32 @@ export function inspectTrackWithRbox(opts: {
     }
     db = opened.db;
 
-    const allContents = db.getContents();
-    const scannedTracks = allContents.length;
-
-    // 1. Direct exact path lookup via master.db index (handles Windows & POSIX slash forms)
+    // 1. Direct exact path lookup via master.db index first (resilient even if another row in djmdContent has a NULL column)
     let matchedContent: RboxDjmdContent | null = null;
     let matchType: "masterdb-path" | "filename" | null = null;
     let duplicateCandidates = 0;
 
     const absAudio = resolve(opts.audioFilePath);
-    matchedContent = db.getContentByPath(absAudio) ?? db.getContentByPath(absAudio.replace(/\\/g, "/"));
-    if (matchedContent) {
-      matchType = "masterdb-path";
-      duplicateCandidates = 1;
+    try {
+      matchedContent = db.getContentByPath(absAudio) ?? db.getContentByPath(absAudio.replace(/\\/g, "/"));
+      if (matchedContent) {
+        matchType = "masterdb-path";
+        duplicateCandidates = 1;
+      }
+    } catch {
+      matchedContent = null;
     }
 
+    let allContents: RboxDjmdContent[] = [];
+    try {
+      allContents = db.getContents();
+    } catch {
+      allContents = matchedContent ? [matchedContent] : [];
+    }
+    const scannedTracks = allContents.length;
+
     // 2. Case-insensitive normalized full-path match across master.db contents
-    if (!matchedContent) {
+    if (!matchedContent && allContents.length > 0) {
       const targetNorm = normalizeTrackPath(absAudio);
       const normHits = allContents.filter((c) => c.folderPath && normalizeTrackPath(c.folderPath) === targetNorm);
       if (normHits.length > 0) {
@@ -442,7 +484,7 @@ export function inspectTrackWithRbox(opts: {
     }
 
     // 3. Fallback filename match inside master.db (e.g. audio copied to a different folder)
-    if (!matchedContent) {
+    if (!matchedContent && allContents.length > 0) {
       const targetFile = extractNormalizedFilename(absAudio);
       if (targetFile) {
         const nameHits = allContents.filter((c) => {
@@ -890,9 +932,11 @@ export function loadRekordboxLibrarySnapshot(opts?: {
     // Group cues by contentId in a single pass
     const hotCueCounts = new Map<string, number>();
     const memoryCueCounts = new Map<string, number>();
+    const cueContentIds = new Set<string>();
     if (typeof db.getCues === "function") {
       try {
         for (const cue of db.getCues()) {
+          if (cue.contentId) cueContentIds.add(cue.contentId);
           if (cue.kind === 0) {
             memoryCueCounts.set(cue.contentId, (memoryCueCounts.get(cue.contentId) ?? 0) + 1);
           } else if (HOT_CUE_LABELS[cue.kind]) {
@@ -904,16 +948,165 @@ export function loadRekordboxLibrarySnapshot(opts?: {
       }
     }
 
-    const rawTracks: RboxTrack[] =
-      typeof db.getTracks === "function"
-        ? db.getTracks()
-        : db.getContents().map((c) => ({
-            id: c.id,
-            title: c.title,
-            path: c.folderPath ?? "",
-            bpm: typeof c.bpm === "number" && c.bpm > 0 ? c.bpm / 100 : undefined,
-            length: typeof c.length === "number" && c.length > 0 ? (c.length > 36000 ? c.length / 1000 : c.length) : undefined,
-          }));
+    // Load playlists before tracks so Tier 3 fallback can also use playlist song IDs if needed
+    const playlists: RekordboxPlaylistItem[] = [];
+    const playlistContentIds = new Set<string>();
+    if (typeof db.getPlaylistTree === "function") {
+      try {
+        const tree = db.getPlaylistTree();
+        const visit = (nodes: readonly RboxPlaylistTreeNode[], depth: number) => {
+          for (const node of nodes) {
+            const isFolder = node.attribute === 1;
+            const isSmart = node.attribute === 4;
+            let trackIds: string[] = [];
+            if (!isFolder && typeof db?.getPlaylistSongs === "function") {
+              try {
+                trackIds = db.getPlaylistSongs(node.id).map((s) => s.contentId);
+                for (const cid of trackIds) playlistContentIds.add(cid);
+              } catch {
+                trackIds = [];
+              }
+            }
+            playlists.push({
+              id: node.id,
+              name: node.name || "Untitled Playlist",
+              isFolder,
+              isSmart,
+              depth,
+              trackIds,
+            });
+            if (Array.isArray(node.children) && node.children.length > 0) {
+              visit(node.children, depth + 1);
+            }
+          }
+        };
+        visit(tree, 0);
+      } catch {
+        // Fallback to flat getPlaylists() if tree query fails
+        if (typeof db.getPlaylists === "function") {
+          try {
+            for (const pl of db.getPlaylists()) {
+              const isFolder = pl.attribute === 1;
+              const isSmart = pl.attribute === 4;
+              let trackIds: string[] = [];
+              if (!isFolder && typeof db.getPlaylistSongs === "function") {
+                try {
+                  trackIds = db.getPlaylistSongs(pl.id).map((s) => s.contentId);
+                  for (const cid of trackIds) playlistContentIds.add(cid);
+                } catch {
+                  trackIds = [];
+                }
+              }
+              playlists.push({
+                id: pl.id,
+                name: pl.name || "Untitled Playlist",
+                isFolder,
+                isSmart,
+                depth: 0,
+                trackIds,
+              });
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+    }
+
+    // Helper: build isolated lookup maps (each wrapped in try/catch so a NULL column in one lookup table
+    // never breaks reading the rest of the library).
+    const readLookupMap = (fn?: () => RboxNamedRecord[]): Map<string, string> => {
+      const map = new Map<string, string>();
+      if (typeof fn !== "function") return map;
+      try {
+        for (const row of fn()) {
+          if (row.id && row.name) map.set(row.id, row.name);
+        }
+      } catch {
+        // Ignore Diesel null-column errors on individual lookup tables
+      }
+      return map;
+    };
+
+    const mapContentToTrack = (
+      c: RboxDjmdContent,
+      artists: Map<string, string>,
+      albums: Map<string, string>,
+      genres: Map<string, string>,
+      keys: Map<string, string>,
+    ): RboxTrack => ({
+      id: c.id,
+      title: c.title,
+      artist: c.artistId ? artists.get(c.artistId) : undefined,
+      album: c.albumId ? albums.get(c.albumId) : undefined,
+      genre: c.genreId ? genres.get(c.genreId) : undefined,
+      key: c.keyId ? keys.get(c.keyId) : undefined,
+      path: c.folderPath ?? "",
+      analysisDataPath: c.analysisDataPath,
+      bpm: typeof c.bpm === "number" && c.bpm > 0 ? c.bpm / 100 : undefined,
+      length: typeof c.length === "number" && c.length > 0 ? (c.length > 36000 ? c.length / 1000 : c.length) : undefined,
+    });
+
+    // Tier 1: full joined getTracks() (fastest when all Rekordbox tables match rbox's schema)
+    let rawTracks: RboxTrack[] | null = null;
+    if (typeof db.getTracks === "function") {
+      try {
+        rawTracks = db.getTracks();
+      } catch {
+        // Common on Rekordbox 7: Diesel "Unexpected null for non-null column" in djmdProperty or a lookup table
+        rawTracks = null;
+      }
+    }
+
+    // Tier 2: direct getContents() + independently guarded lookup tables
+    if (!rawTracks) {
+      const artists = readLookupMap(db.getArtists?.bind(db));
+      const albums = readLookupMap(db.getAlbums?.bind(db));
+      const genres = readLookupMap(db.getGenres?.bind(db));
+      const keys = readLookupMap(db.getKeys?.bind(db));
+
+      try {
+        rawTracks = db.getContents().map((c) => mapContentToTrack(c, artists, albums, genres, keys));
+      } catch (contentsErr) {
+        // Tier 3: if a single malformed row in djmdContent has a NULL column, load valid rows per-ID
+        // from playlist/cue/history references so the rest of the library still opens cleanly.
+        if (typeof db.getContentById === "function") {
+          const candidateIds = new Set<string>([...playlistContentIds, ...cueContentIds]);
+          if (typeof db.getHistories === "function" && typeof db.getHistorySongs === "function") {
+            try {
+              for (const h of db.getHistories()) {
+                try {
+                  for (const s of db.getHistorySongs(h.id)) {
+                    if (s.contentId) candidateIds.add(s.contentId);
+                  }
+                } catch {
+                  // Ignore
+                }
+              }
+            } catch {
+              // Ignore
+            }
+          }
+
+          const recovered: RboxTrack[] = [];
+          for (const id of candidateIds) {
+            try {
+              const row = db.getContentById(id);
+              if (row) recovered.push(mapContentToTrack(row, artists, albums, genres, keys));
+            } catch {
+              // Skip individual row with unexpected NULL
+            }
+          }
+          if (recovered.length > 0) {
+            rawTracks = recovered;
+          } else {
+            throw contentsErr;
+          }
+        } else {
+          throw contentsErr;
+        }
+      }
+    }
 
     const tracks: RekordboxLibraryTrack[] = [];
     for (const t of rawTracks) {
@@ -939,41 +1132,6 @@ export function loadRekordboxLibrarySnapshot(opts?: {
         hotCueCount: hotCueCounts.get(id) ?? 0,
         memoryCueCount: memoryCueCounts.get(id) ?? 0,
       });
-    }
-
-    const playlists: RekordboxPlaylistItem[] = [];
-    if (typeof db.getPlaylistTree === "function") {
-      try {
-        const tree = db.getPlaylistTree();
-        const visit = (nodes: readonly RboxPlaylistTreeNode[], depth: number) => {
-          for (const node of nodes) {
-            const isFolder = node.attribute === 1;
-            const isSmart = node.attribute === 4;
-            let trackIds: string[] = [];
-            if (!isFolder && typeof db?.getPlaylistSongs === "function") {
-              try {
-                trackIds = db.getPlaylistSongs(node.id).map((s) => s.contentId);
-              } catch {
-                trackIds = [];
-              }
-            }
-            playlists.push({
-              id: node.id,
-              name: node.name || "Untitled Playlist",
-              isFolder,
-              isSmart,
-              depth,
-              trackIds,
-            });
-            if (Array.isArray(node.children) && node.children.length > 0) {
-              visit(node.children, depth + 1);
-            }
-          }
-        };
-        visit(tree, 0);
-      } catch {
-        // Non-fatal if playlist tree fails
-      }
     }
 
     return {

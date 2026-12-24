@@ -515,4 +515,136 @@ describe("rbox-js native bridge (read-only master.db + guarded Anlz PSSI commit)
     // Real master.db remains untouched
     expect(await readFile(realDbPath, "utf8")).toBe("fake-sqlcipher-master-db");
   });
+
+  it("recovers from Diesel 'Unexpected null for non-null column' in getTracks() via Tier 2 getContents() + isolated lookups", () => {
+    const mockRbox: RboxNativeModule = {
+      OpenMode: { ReadOnly: 0, ReadWrite: 1 },
+      LocationSource: { Settings: 0, Options: 1, Default: 2, Manual: 3 },
+      locateLibrary: () => ({
+        dbPath: "C:\\Users\\User\\AppData\\Roaming\\Pioneer\\rekordbox\\master.db",
+        analysisRoot: "C:\\Users\\User\\AppData\\Roaming\\Pioneer\\rekordbox\\share",
+        settingsRoot: "C:\\Users\\User\\AppData\\Roaming\\Pioneer\\rekordbox6",
+        source: 0,
+        available: true,
+      }),
+      isRekordboxRunning: () => false,
+      MasterDb: {
+        fromLocationWithOpenOptions: () => ({
+          close: vi.fn(),
+          shareDirectory: () => null,
+          getTracks: () => {
+            throw new Error("Diesel error: Unexpected null for non-null column");
+          },
+          getContents: () => [
+            {
+              id: "10",
+              title: "Fallback Groove",
+              artistId: "a1",
+              keyId: "k1",
+              albumId: "al1",
+              bpm: 12800,
+              length: 300,
+              folderPath: "C:/Music/Fallback Groove.mp3",
+              analysisDataPath: "/PIONEER/USBANLZ/001/ANLZ0000.DAT",
+            },
+          ],
+          getArtists: () => [{ id: "a1", name: "Artist A" }],
+          getAlbums: () => {
+            throw new Error("Diesel error: Unexpected null for non-null column");
+          },
+          getGenres: () => [],
+          getKeys: () => [{ id: "k1", name: "9A" }],
+          getContentByPath: () => null,
+          getContentAnlzPaths: () => null,
+          getPlaylistTree: () => [],
+          getCues: () => [],
+        }),
+        newWithOpenOptions: () => {
+          throw new Error("unused");
+        },
+      },
+      Anlz: {
+        load: () => {
+          throw new Error("unused");
+        },
+      },
+    };
+
+    const snap = loadRekordboxLibrarySnapshot({ rboxOverride: mockRbox });
+    expect(snap.available).toBe(true);
+    expect(snap.tracks).toHaveLength(1);
+    expect(snap.tracks[0]).toMatchObject({
+      id: "10",
+      title: "Fallback Groove",
+      artist: "Artist A",
+      album: "",
+      key: "9A",
+      bpm: 128,
+      durationSec: 300,
+      hasAnalysis: true,
+    });
+  });
+
+  it("recovers valid tracks per-ID (Tier 3) when getContents() throws Diesel null-column error on one malformed row", () => {
+    const mockRbox: RboxNativeModule = {
+      OpenMode: { ReadOnly: 0, ReadWrite: 1 },
+      LocationSource: { Settings: 0, Options: 1, Default: 2, Manual: 3 },
+      locateLibrary: () => ({
+        dbPath: "C:\\Users\\User\\AppData\\Roaming\\Pioneer\\rekordbox\\master.db",
+        analysisRoot: "C:\\Users\\User\\AppData\\Roaming\\Pioneer\\rekordbox\\share",
+        settingsRoot: "C:\\Users\\User\\AppData\\Roaming\\Pioneer\\rekordbox6",
+        source: 0,
+        available: true,
+      }),
+      isRekordboxRunning: () => false,
+      MasterDb: {
+        fromLocationWithOpenOptions: () => ({
+          close: vi.fn(),
+          shareDirectory: () => null,
+          getTracks: () => {
+            throw new Error("Diesel error: Unexpected null for non-null column");
+          },
+          getContents: () => {
+            throw new Error("Diesel error: Unexpected null for non-null column");
+          },
+          getContentById: (id: string) => {
+            if (id === "bad-row") {
+              throw new Error("Diesel error: Unexpected null for non-null column");
+            }
+            return {
+              id,
+              title: "Good Track",
+              bpm: 12500,
+              length: 240,
+              folderPath: "C:/Music/Good Track.wav",
+            };
+          },
+          getContentByPath: () => null,
+          getContentAnlzPaths: () => null,
+          getPlaylistTree: () => [
+            { id: "p1", name: "Main Set", attribute: 0, parentId: "root", children: [] },
+          ],
+          getPlaylistSongs: () => [
+            { playlistId: "p1", contentId: "good-1" },
+            { playlistId: "p1", contentId: "bad-row" },
+          ],
+          getCues: () => [],
+        }),
+        newWithOpenOptions: () => {
+          throw new Error("unused");
+        },
+      },
+      Anlz: {
+        load: () => {
+          throw new Error("unused");
+        },
+      },
+    };
+
+    const snap = loadRekordboxLibrarySnapshot({ rboxOverride: mockRbox });
+    expect(snap.available).toBe(true);
+    expect(snap.tracks).toHaveLength(1);
+    expect(snap.tracks[0].id).toBe("good-1");
+    expect(snap.tracks[0].title).toBe("Good Track");
+  });
 });
